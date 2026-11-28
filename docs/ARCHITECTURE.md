@@ -1,0 +1,275 @@
+# Architecture: front ends and integration
+
+This document describes how the pieces fit together once Stages 3 to 5 are
+built:
+
+* **One engine, several front ends.** The technician's command line, a GUI
+  added later and scripts all share one tested code path.
+* **Integration with the gateway's own application**, the software the
+  gateway exists to run. It can see whether the gateway is provisioned, react
+  when it is, and send it back to provisioning. This is a demo: the gateway
+  application is a stand-in, and the interface below is generic, not tied to
+  any real product.
+
+It is a design document. Nothing here changes the wire protocol; that stays in
+`docs/PROTOCOL.md`. Where this document names a stage, the work belongs to that
+stage of the plan in the README.
+
+---
+
+## 1. The rule everything follows
+
+`keymaker_core` is sans-IO: bytes go in, bytes and events come out (see
+`docs/CODE_WALKTHROUGH.md` §1). The layers above it follow the same idea:
+
+* **Logic** (what to do next, what a failure means) lives in a library that
+  does no printing and owns no UI.
+* **Front ends** (CLI, JSON mode, a later GUI, the gateway application) only show
+  events and pass answers back.
+
+A new front end therefore cannot weaken the protocol or skip a check: the
+security-relevant code is the same for every caller.
+
+```mermaid
+flowchart TB
+    subgraph Laptop["Technician laptop: keymaker"]
+        W["CLI wizard<br/>(Stage 4)"]
+        J["JSON mode<br/>(Stage 4)"]
+        G["GUI<br/>(after v1.0.0)"]
+        E["Provisioning engine<br/>events out, answers in"]
+        CL["keymaker_link: BlueZ central<br/>(Stage 4)"]
+        C1["keymaker_core: ConfiguratorSession"]
+        W --> E
+        J --> E
+        G -. "drives JSON mode" .-> J
+        E --> CL
+        E --> C1
+    end
+    subgraph Gateway["Teton gateway: keymaker-gateway"]
+        A["Gateway agent<br/>(Stage 3)"]
+        PL["keymaker_link: BlueZ peripheral"]
+        C2["keymaker_core: DeviceSession"]
+        NM["NetworkManager (libnm)"]
+        API["Status interface<br/>D-Bus, state file, systemd target"]
+        T["Teton gateway software"]
+        A --> PL
+        A --> C2
+        A --> NM
+        A --> API
+        API --> T
+    end
+    CL <-. "BLE" .-> PL
+```
+
+---
+
+## 2. The configurator side (`keymaker`)
+
+### 2.1 Provisioning engine (Stage 4)
+
+A library inside the `keymaker` package that runs one complete job against one
+gateway: scan, connect, pair, handshake, network choice, `set_wifi`, signed
+result, finish. It wraps `ConfiguratorSession` and a `CentralLink`, owns the
+timeouts, and turns every outcome into an event:
+
+| Event | Carries |
+|---|---|
+| `Scanning` | the device ID being looked for |
+| `Found` | the device ID, signal strength |
+| `Authenticating` | nothing |
+| `ChooseNetwork` | networks the gateway can see (SSID, signal, security); with a site profile, the profile's network and whether it is in range, so the technician only confirms |
+| `Connecting` | the SSID |
+| `Succeeded` | the verified receipt (signed result, certificate, transcript hash) |
+| `Failed` | a failure code and whether a retry in the same session is possible |
+
+Answers go back through a small interface: the label (ID and code), the chosen
+network, "retry" or "give up". The engine never prints anything and never
+returns a secret in an event.
+
+**Failure codes map to technician text in one table** (the message catalogue).
+Each entry says what happened and what to do next, for example:
+
+| Code | Text |
+|---|---|
+| `auth_failed` | Wrong code, 3 tries left. Check the label and scan it again. |
+| `locked_out` | Too many wrong codes. This gateway accepts a new try in 4 minutes. |
+| `wrong_device` | This is not the gateway on the label. Check you scanned the right one. |
+| `network_not_found` | The gateway cannot see "Wing4-Clinical" from where it is mounted. |
+| `wrong_password` | The Wi-Fi password in the site profile was rejected. Ask IT to check the profile. |
+
+Every front end uses this table, so the CLI, the JSON mode and a later GUI
+say the same thing.
+
+### 2.2 CLI wizard (Stage 4, `--loop` in Stage 5)
+
+Running `keymaker` with no arguments starts a guided session: one question at
+a time, numbered choices, no flags to remember.
+
+```
+$ keymaker
+Site profile: Wing 4 (unlocked)
+Scan the gateway label, or type the code:  ▌
+  Looking for Teton-3F9A2C ... found
+  Checking it is a genuine Teton gateway ... ok
+  The gateway can see Wing4-Clinical (strong signal).
+Join it? [Y/n]  ▌
+  Connecting ... connected, IP 10.4.0.37
+✔ Teton-3F9A2C is online. Receipt saved.
+Scan the next label, or press Enter to stop.
+```
+
+* The label is entered with a USB 2D barcode scanner (it types like a
+  keyboard); typing the code is the fallback.
+* The gateway is chosen automatically: the label names the ID.
+* The Wi-Fi password comes from the site profile; the technician never sees
+  or types it.
+* Flags exist for scripts and power users, but nothing in the normal flow
+  needs one.
+* The `.deb` (Stage 6) installs a desktop launcher that opens the wizard in a
+  terminal, so the technician does not have to open a shell.
+
+### 2.3 JSON mode (Stage 4)
+
+`keymaker --json` exposes the engine as JSON Lines on stdin and stdout: one
+event per line out, one answer per line in, with a version field and
+documented exit codes. It is how scripts drive the configurator, and it is
+the seam a GUI plugs into later.
+
+```
+→ {"v":1,"event":"found","device_id":"3F9A2C","rssi":-58}
+→ {"v":1,"event":"choose_network","networks":[{"ssid":"Wing4-Clinical","signal":82,"security":"wpa2"}]}
+← {"v":1,"answer":"network","ssid":"Wing4-Clinical"}
+→ {"v":1,"event":"connecting","ssid":"Wing4-Clinical"}
+→ {"v":1,"event":"succeeded","device_id":"3F9A2C","ip":"10.4.0.37","receipt":"receipts/3F9A2C.json"}
+```
+
+Rules:
+
+* **No secrets in events.** The Wi-Fi password and the setup code never
+  appear in output.
+* **No secrets in arguments or environment variables**, which other local
+  users can read through `/proc`. The site profile comes from a file; its
+  passphrase and a typed setup code come in on stdin.
+* **No network listener.** stdin and stdout only.
+
+### 2.4 A GUI, after v1.0.0
+
+A GUI is planned only after Stage 8. It will be a separate program that starts
+`keymaker --json` and draws its events, so it adds no protocol, crypto or BLE
+code of its own. Nothing in Stages 3 to 8 depends on it, and the JSON mode
+(2.3) is the only interface it needs.
+
+---
+
+## 3. The gateway side: integration with the gateway application
+
+The gateway runs two kinds of software: `keymaker-gateway`, which only
+provisions Wi-Fi, and the gateway application, whatever the gateway is for
+(in the demo, a stand-in service). The agent is a separate systemd
+service with a small, documented interface. The application never links the
+provisioning code and never sees credentials.
+
+### 3.1 Agent structure (Stage 3)
+
+The agent follows the same split as the configurator: logic in a library,
+inputs and outputs at the edge.
+
+| Part | Job |
+|---|---|
+| Lifecycle | the states of PROTOCOL §9 (`unprovisioned`, `provisioned`, `offline`), when to advertise, when to turn BLE off |
+| Session | `DeviceSession` from the core, one configurator at a time |
+| Attempt store | the attempt counter file under `/var/lib/keymaker/` |
+| Wi-Fi | applies credentials through NetworkManager (libnm), reports the result |
+| Status interface | the three outputs below, for the gateway application |
+
+Lifecycle, attempt store and Wi-Fi sit behind interfaces, so the tests run
+them against fakes and the simulated link, as Stage 2 does for the core.
+
+### 3.2 What the gateway application can use
+
+Three outputs, from richest to simplest. Use whichever suits the consumer.
+
+**D-Bus service on the system bus.** Bus name and object path
+`com.example.Keymaker1` and `/com/example/Keymaker1`. These are demo names;
+a real product would use a reverse domain it owns.
+
+| Member | Kind | Meaning |
+|---|---|---|
+| `State` | property, string | `unprovisioned`, `provisioned` or `offline` (PROTOCOL §9) |
+| `DeviceId` | property, string | `3F9A2C` |
+| `SessionActive` | property, boolean | a configurator is connected right now |
+| `LastResult` | property, dictionary | the fields of the last signed result body (PROTOCOL §7.3): `ok`, `ssid`, `ip`, `reason`, … |
+| `Version` | property, string | agent version |
+| `PropertiesChanged` | signal (standard) | sent whenever any property changes |
+| `Reset()` | method | the same as `keymaker-gateway reset`: deletes the Wi-Fi profile Keymaker created and the provisioning state, keeps the device identity, and goes back to `unprovisioned` |
+
+**State file.** `/run/keymaker/state.json`, replaced atomically on every
+change, for scripts and simple consumers:
+
+```json
+{"v":1,"state":"provisioned","device_id":"3F9A2C","session_active":false,
+ "last_result":{"ok":true,"ssid":"Wing4-Clinical","ip":"10.4.0.37"}}
+```
+
+**systemd target.** The agent starts `keymaker-provisioned.target` when the
+gateway becomes provisioned, and at boot if it already is. A service
+that should only run once the gateway is online declares
+`WantedBy=keymaker-provisioned.target` in its `[Install]` section. It needs
+no Keymaker code at all.
+
+The agent also logs to the journal with structured fields (`KEYMAKER_EVENT`,
+`KEYMAKER_STATE`, `KEYMAKER_OUTCOME`), so `journalctl KEYMAKER_EVENT=result`
+shows every provisioning outcome.
+
+### 3.3 Typical uses
+
+| The gateway application wants to … | It uses |
+|---|---|
+| start its main services once the gateway is online | the systemd target |
+| show "ready to set up" or "online" on an LED or screen | `State` and `SessionActive` over D-Bus, or the state file |
+| handle a physical reset button | `Reset()` |
+| send a gateway back to provisioning after a site's Wi-Fi changed | `Reset()`, called by a local admin or a management service |
+| record the install in its own inventory | `LastResult` and `DeviceId` |
+
+### 3.4 Security rules for the interface
+
+* **No secrets.** No property, file, signal or log line contains the Wi-Fi
+  password, the setup code, the SPAKE2+ record or the device key. The
+  password lives only in NetworkManager's root-only connection file
+  (PROVISIONING §2.7).
+* **`Reset()` is privileged.** It reopens BLE provisioning, after which anyone
+  holding the label can point the gateway at a network. The D-Bus policy
+  allows it only for root and members of the `keymaker-admin` group, and the
+  agent checks the caller's user ID again itself. Reading the status is
+  allowed for root and members of the `keymaker` group. The state file is
+  `0640 root:keymaker`.
+* **Keymaker touches only what it created.** It records the UUID of the
+  NetworkManager connection it made and deletes or changes only that one.
+  Connections that the gateway application adds (Ethernet, other Wi-Fi) are never
+  touched.
+* **Local only.** The interface is the system bus and local files. There is
+  no network listener and no remote reset in v1 (PROVISIONING §3.4).
+
+### 3.5 Not planned for v1
+
+* Linking the provisioning code into the application's own process. `keymaker_core` is
+  sans-IO, so it is possible, but the embedding program would then own the
+  BLE link security, the attempt counter and the timeouts. A separate agent
+  keeps those in one audited place.
+* Further D-Bus methods (pause advertising, change the retry window). They can
+  be added when the application needs them, by extending the interface
+  under the same versioned name.
+
+---
+
+## 4. Where each piece lands in the plan
+
+| Stage | Adds |
+|---|---|
+| 3 | gateway agent split into library and daemon; D-Bus status interface with `Reset()`; state file; `keymaker-provisioned.target`; structured journal fields; `GATEWAY.md` documents all of it |
+| 4 | provisioning engine; message catalogue; CLI wizard (no-argument mode); JSON mode |
+| 5 | `--loop` in the wizard; site profiles, CSV export and `verify-receipts` through the same engine |
+| 6 | `.deb` contents: desktop launcher (`keymaker`); systemd units, D-Bus policy and the `keymaker` and `keymaker-admin` groups (`keymaker-gateway`) |
+| 7 | tests: an unprivileged caller cannot call `Reset()`; no secret appears in JSON mode, the state file, D-Bus or the journal |
+| 8 | final user docs for technicians and for whoever integrates the gateway application |
+| after v1.0.0 | GUI over JSON mode |

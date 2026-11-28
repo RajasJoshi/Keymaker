@@ -1,14 +1,12 @@
 {
-  "_comment": "Fixed inputs for generate.py. Signatures are created once with --resign.",
+  "_comment": "Fixed inputs for generate.py. Signatures are created once with --resign (or when missing) and then only verified. spake_x / spake_y are the fixed SPAKE2+ ephemeral scalars; record_ivs are fixed GCM IVs (in production both are random).",
   "device_id": "3F9A2C",
   "setup_code": "48213907",
   "ca_cert": "demo/pki/teton-demo-root-ca.crt",
   "device_cert": "tests/vectors/vector-device.crt",
   "device_key": "tests/vectors/vector-device.key",
-  "eph_c_priv": "bf89139259893b3fec900f34d01238d75bea9dc5c9287bfe90be983463f4ed81",
-  "eph_d_priv": "c5ea270a4ee83d09f939b5f911f5a7e43593b6ffa3805e914334c28a05adab66",
-  "nonce_c": "8f2993dc4b2abf3926ea86b3d0692d5ef0815fa7ecaf0120cd5e69765d4aaf1d",
-  "nonce_d": "23be6881c0e4986d0442734fcb4f0f9607b4fdfdafd5f6a05a1af4f717170cb5",
+  "spake_x": "8fc1a2ea7e0668659f36c5e87211d2d7b29f95d6b3e94334f98ca62896be00be",
+  "spake_y": "68fea81ce6fc4b45996e7f483f721f220fbf08e22d97b0a2a5bbaa9410524596",
   "set_wifi": {
     "t": "set_wifi",
     "ssid": "StMarys-Devices",
@@ -42,6 +40,10 @@
       "country": "US"
     }
   },
-  "device_auth_sig": "MEUCIQC+X6FNjKvEjWnFEj8f1p5Gg2L9ByDiD+1KogwjXOyDvAIgHfI/NIO06wm2dP7yMZgs2il9yx2Ed0ChvpF/AIuBxLg=",
-  "result_sig": "MEUCIQCA4BnUJk9YakSRQ+/Orkexn1oMPdqDszceaw7PP5k4KAIgVQ+v6djSriHZAO6RRXncRdfL5Dq6Zd9PV1a1DpL6u1Q="
+  "record_ivs": {
+    "c2d_1": "a1a2a3a4a5a6a7a8a9aaabac",
+    "d2c_1": "b1b2b3b4b5b6b7b8b9babbbc"
+  },
+  "device_auth_sig": "MEYCIQDODFi5Mw5TuCLbLnkVQ6ku92sd58+U1R06XIVWBg2CSQIhAKm8ZpC2p4/wPRD2J4Q9/DgsuX7aLzXlPdY0o1ZSyL/w",
+  "result_sig": "MEYCIQDoNAI40h2TdZxtVsPA8p5fpiZUksWuk+p7oJwZrfWhEwIhAO94MUN/KbVvNd5+Zx3T14ocL7n9I5zBng17ppxW/aVy"
 }

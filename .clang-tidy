@@ -1,0 +1,31 @@
+# clang-tidy policy for Keymaker. Run via:  cmake --preset tidy && cmake --build --preset tidy
+# CMake passes this file explicitly (--config-file). Every enabled check is an
+# error. Checks are one quoted string so every clang-tidy version reads them
+# the same way; disabled checks are listed below with the reason.
+Checks: '-*,bugprone-*,-bugprone-easily-swappable-parameters,cert-*,clang-analyzer-*,concurrency-*,cppcoreguidelines-*,-cppcoreguidelines-avoid-magic-numbers,-cppcoreguidelines-avoid-const-or-ref-data-members,misc-*,-misc-include-cleaner,-misc-non-private-member-variables-in-classes,-misc-use-anonymous-namespace,modernize-*,-modernize-use-trailing-return-type,performance-*,portability-*,readability-*,-readability-identifier-length,-readability-magic-numbers,-readability-uppercase-literal-suffix,-portability-avoid-pragma-once,-readability-trailing-comma,-cppcoreguidelines-pro-bounds-avoid-unchecked-container-access'
+# Disabled, why:
+#   easily-swappable-parameters  noisy for byte-span crypto helpers
+#   avoid-magic-numbers          protocol constants are named where it helps
+#   avoid-const-or-ref-data-members  const members used for immutable sessions
+#   include-cleaner              noisy with OpenSSL umbrella headers
+#   non-private-member-variables plain data structs are intentional
+#   use-anonymous-namespace      we use `static` + -Wmissing-prototypes
+#   trailing-return-type         style only
+#   identifier-length            names like `n`, `ct`, `th` follow the spec
+#   avoid-pragma-once            every supported compiler has it; include guards add copy-paste collision risk
+#   trailing-comma               layout is clang-format's job
+#   avoid-unchecked-container-access  redundant: every build defines _GLIBCXX_ASSERTIONS, so
+#                                operator[] on std containers/span is bounds-checked and aborts
+#   (the last three only exist in clang-tidy 21+; older versions ignore them)
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/(core|link)/(include|src)/.*'
+FormatStyle: file
+CheckOptions:
+  - key: readability-function-cognitive-complexity.Threshold
+    value: '40'
+  - key: readability-function-size.LineThreshold
+    value: '120'
+  - key: cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor
+    value: 'true'
+  - key: misc-const-correctness.AnalyzeValues
+    value: 'true'

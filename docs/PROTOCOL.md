@@ -1,10 +1,18 @@
 # Teton BLE Provisioning Protocol — v1
 
 Status: **v1, frozen for the demo.** Any change to bytes on the wire bumps the
-version and regenerates `tests/vectors/`.
+version and regenerates `tests/vectors/`. (Before the first release, stage 2
+replaced the ECDH + HMAC setup-code proof with SPAKE2+, §4 and §6, moved
+the record IV into the record, §5, padded record plaintexts to 256-byte
+blocks, §5, and made BLE link encryption mandatory, §2.5. Without changing
+any bytes, it also specified the errors sent inside records, §7.5, and made
+two configurator checks explicit: plaintext errors are refused once the
+channel is open, §8, and certificates with an unrecognised critical
+extension are rejected, §4.4.)
 
-This document is the single source of truth. The Rust core (`keymaker-proto`),
-shared by the gateway and the Ubuntu configurator (CLI + GUI), implements it.
+This document is the single source of truth. The C++23 core library
+(`core/`, `keymaker_core`), shared by the gateway agent and the command-line
+configurator, implements it.
 `tests/vectors/` pins every deterministic value.
 
 Notation: `||` is concatenation, `u32be(x)` / `u64be(x)` are big-endian
@@ -17,17 +25,25 @@ standard Base64 (RFC 4648 §4) **with** padding.
 
 | Role | Who | Proves | With |
 |---|---|---|---|
-| **Device** | Teton gateway (Ubuntu, BLE + Wi-Fi) | it is a genuine Teton device | P-256 key + certificate chained to the Teton CA |
-| **Configurator** | Ubuntu configurator (CLI or GUI) | physical access to *this* device | 8-digit setup code printed on the device label |
+| **Device** | Teton gateway (BLE + Wi-Fi) | it is a genuine Teton device **and** it knows this device's setup code | P-256 key + certificate chained to the Teton CA; SPAKE2+ registration record |
+| **Configurator** | `keymaker` command-line tool | physical access to *this* device | 8-digit setup code printed on the device label (SPAKE2+) |
 
 Properties:
 
-* Nothing is trusted because of the radio link. BLE pairing/bonding is **not** used.
-* The configurator sends nothing secret until the device has proven its identity.
-* Wi-Fi credentials travel only inside AES-256-GCM records keyed from an
-  ephemeral ECDH exchange (forward secrecy).
-* The setup code cannot be brute-forced offline; online guesses are rate limited
-  by the device, with the counter persisted across reboots.
+* The BLE link is encrypted (LE Secure Connections only, §2.5), but nothing is
+  trusted because of it: Just Works pairing proves nothing about who is at the
+  other end. Authentication and end-to-end encryption come from this protocol,
+  which stays secure even if the link layer is broken. No bonds are kept.
+* Wi-Fi credentials are sent only to a device that passes **both** checks: a
+  valid certificate for the ID on the label, and a SPAKE2+ confirmation that
+  proves it holds the record for that label's code. A leaked CA key alone is
+  not enough to receive credentials.
+* The setup code cannot be guessed offline from anything on the air, by either
+  side or a man in the middle: every connection is worth exactly one guess,
+  and the device limits guesses with a counter persisted across reboots.
+* The device stores only the SPAKE2+ record (w0, L), never the code.
+* Wi-Fi credentials travel only inside AES-256-GCM records keyed from a fresh
+  SPAKE2+ exchange (forward secrecy).
 * The device returns a signed, session-bound result (a receipt).
 
 ---
@@ -48,8 +64,11 @@ Service `6e5f0001-b2c4-4d1e-9a3f-7465746f6e01`
 | TX | `6e5f0003-b2c4-4d1e-9a3f-7465746f6e01` | Notify | device → configurator chunks |
 | INFO | `6e5f0004-b2c4-4d1e-9a3f-7465746f6e01` | Read | plaintext JSON `{"device_id":"3F9A2C","state":"unprovisioned","v":1}` |
 
-No characteristic requires encryption or authentication at the BLE layer, so no
-OS pairing dialog appears.
+Every characteristic requires an encrypted link (§2.5). In BlueZ terms: RX has
+`encrypt-write`, TX has `encrypt-notify` (which restricts writes to its CCCD, so
+a client cannot subscribe before encryption), INFO has `encrypt-read`. An access
+on an unencrypted link is refused by the ATT server with a security error, and
+the configurator pairs first (§2.5).
 
 ### 2.3 Sessions
 * One configurator at a time. A second connection receives `error/busy` and is dropped.
@@ -72,6 +91,32 @@ payload length            <= ATT_MTU - 3 - 1
 * A continuation without a preceding START, a reserved bit set, an empty chunk,
   or a reassembled message larger than **8192 bytes** is a protocol error.
 
+### 2.5 Link security (mandatory)
+
+| Rule | Value | Why |
+|---|---|---|
+| Pairing | **LE Secure Connections only** on both sides (Secure Connections Only mode; BlueZ `SecureConnections = only`). LE Legacy Pairing is refused | A recorded legacy pairing can be brute-forced offline; allowing it at all opens downgrade attacks |
+| Association model | **Just Works**. Gateway IO capability `NoInputNoOutput`; the configurator registers its own BlueZ agent with `NoInputNoOutput`, so no pairing dialog appears | The gateway has no display or keypad |
+| Encryption key size | **16 bytes**; a shorter negotiated key is refused | Prevents key-size downgrade |
+| Bonding | **None.** The gateway is not bondable, neither side stores a long-term key, every session pairs afresh, and re-pairing is never silently accepted (BlueZ `JustWorksRepairing = never`) | Nothing reusable is left behind on either side |
+| Configurator address | Configurators SHOULD use resolvable private addresses (BlueZ `Privacy`) | A technician's laptop cannot be tracked between sites by a fixed address |
+
+**Forbidden:** Passkey Entry with a static or label-derived passkey. A recorded
+LE Secure Connections passkey pairing reveals the passkey, and the Bluetooth
+Core specification says passkeys must not be reused. Deriving it from the setup
+code would leak the setup code to anyone who recorded one install.
+
+**What the link layer adds:** everything after pairing, including the handshake
+messages, the device certificate and the message types, is encrypted against
+passive listeners (AES-CCM with an ECDH-derived key).
+
+**What it does not add:** authentication. Just Works cannot detect a man in the
+middle. Device authenticity, setup-code proof and end-to-end encryption are §4
+and §5, and they do not depend on the link layer.
+
+How the gateway enforces each rule on BlueZ is documented in `GATEWAY.md`. The
+simulated link used in tests models chunking and MTU only, not link encryption.
+
 ---
 
 ## 3. Message encoding
@@ -83,100 +128,172 @@ payload length            <= ATT_MTU - 3 - 1
 
 ---
 
-## 4. Handshake
+## 4. Handshake (SPAKE2+ with device certificate)
+
+The key exchange is **SPAKE2+** (RFC 9383), ciphersuite
+**P256-SHA256-HKDF-HMAC-SHA256**: the configurator is the *Prover* (it knows
+the code), the device is the *Verifier* (it stores only the registration
+record). The device's certificate and signature are added on top, so the
+configurator also knows it is talking to a genuine Teton gateway.
 
 ```
-M1  C→D  {"t":"hello","v":1,"nonce":b64(32 bytes),"epk":b64(65 bytes)}
-M2  D→C  {"t":"hello","v":1,"device_id":"3F9A2C","nonce":b64(32 bytes),"epk":b64(65 bytes),"cert":b64(DER)}
-M3  D→C  {"t":"device_auth","sig":b64(DER ECDSA signature)}
+M1  C→D  {"t":"hello","v":1,"share":b64(shareP, 65 bytes)}
+M2  D→C  {"t":"hello","v":1,"device_id":"3F9A2C","share":b64(shareV, 65 bytes),"cert":b64(DER)}
+M3  D→C  {"t":"device_auth","sig":b64(DER ECDSA signature),"confirm":b64(confirmV, 32 bytes)}
+M4  C→D  {"t":"confirm","confirm":b64(confirmP, 32 bytes)}
+M5  D→C  first encrypted record: {"t":"auth_ok"}
 ```
 
-* `epk` is an ephemeral P-256 public key, SEC1 **uncompressed** (`0x04 || X || Y`, 65 bytes).
-  Receivers MUST reject points not on the curve and the identity point.
+* Shares are P-256 points, SEC1 **uncompressed** (`0x04 || X || Y`, 65 bytes).
+  Receivers MUST reject anything that is not a valid point, and the identity.
 * `cert` is the device's X.509 certificate, DER.
 * The device sends M2 and M3 back to back after receiving M1.
 
-### 4.1 Transcript hashes
+### 4.1 SPAKE2+ parameters
+
+```
+Context    = "TETON-PROV-v1|spake2plus"
+idProver   = ""                                   (configurators are anonymous)
+idVerifier = "Teton-" || device_id                 e.g. "Teton-3F9A2C"
+M, N       = the RFC 9383 §4 points for P-256
+```
+
+Registration (factory, once per device), RFC 9383 §3.2 with PBKDF2:
+
+```
+salt      = SHA-256("TETON-PROV-v1|spake2plus-salt|" || device_id)
+w0s||w1s  = PBKDF2-HMAC-SHA256(len(code)||code || len(idProver)||idProver || len(idVerifier)||idVerifier,
+                               salt, 100000 iterations, 80 bytes)      len() = u64 little-endian
+w0 = w0s mod n,  w1 = w1s mod n                  (40 bytes each before reduction)
+device stores (w0, L = w1·P); the configurator recomputes (w0, w1) from the label every session
+```
+
+Online (RFC 9383 §3.3–3.4), x and y fresh random scalars in [1, n−1]:
+
+```
+shareP = x·P + w0·M            Prover:   Z = x·(shareV − w0·N),  V = w1·(shareV − w0·N)
+shareV = y·P + w0·N            Verifier: Z = y·(shareP − w0·M),  V = y·L
+both abort if Z or V is the identity
+
+TT = len(Context)||Context || len(idProver)||idProver || len(idVerifier)||idVerifier
+     || len(M)||M || len(N)||N || len(shareP)||shareP || len(shareV)||shareV
+     || len(Z)||Z || len(V)||V || len(w0)||w0          (points uncompressed, w0 32 bytes big-endian)
+K_main                  = SHA-256(TT)
+K_confirmP || K_confirmV = HKDF-SHA256(salt = none, IKM = K_main, info = "ConfirmationKeys", 64)
+K_shared                = HKDF-SHA256(salt = none, IKM = K_main, info = "SharedKey", 32)
+confirmP = HMAC-SHA256(K_confirmP, shareV)       confirmV = HMAC-SHA256(K_confirmV, shareP)
+```
+
+### 4.2 Transcript hashes
 
 ```
 TH(ctx, m1, …, mk) = SHA-256( "TETON-PROV-v1|" || ctx || u32be(len(m1)) || m1 || … || u32be(len(mk)) || mk )
 
 TH2 = TH("device-auth", M1, M2)
-TH  = TH("session",     M1, M2, M3)
+TH  = TH("session",     M1, M2, M3, M4)
 ```
 
-### 4.2 Device signature (M3)
-`sig = ECDSA-P256-SHA256(device_private_key, TH2)` — i.e. the 32-byte TH2 is the
+### 4.3 Device signature (M3)
+`sig = ECDSA-P256-SHA256(device_private_key, TH2)`: the 32-byte TH2 is the
 *message* passed to ECDSA with SHA-256 (it is hashed again by ECDSA).
 Signatures are DER-encoded. Verifiers MUST accept both low-S and high-S values.
 
-### 4.3 Configurator checks — in this order, before sending anything secret
-1. `v == 1` in M2; `epk` valid.
+### 4.4 Configurator checks — in this order, before sending M4
+1. `v == 1` in M2; `share` is a valid point.
 2. Certificate signature verifies under the pinned Teton CA public key, and the
    current time is within its validity period.
-3. Profile: `basicConstraints CA:FALSE`; `keyUsage` contains `digitalSignature`;
-   public key is P-256.
+3. Profile: extensions well-formed and no unrecognised extension marked
+   critical (RFC 5280 §4.2); `basicConstraints` present with `CA:FALSE`;
+   `keyUsage` contains `digitalSignature`; public key is P-256.
 4. Subject `CN == "Teton-" || device_id` **and** `device_id` equals the ID read
    from the device label (QR or typed).
 5. Certificate serial number is not on the configurator's denylist (empty in the demo).
 6. `sig` verifies over TH2 with the certificate's public key.
+7. `confirm` in M3 equals confirmV (constant-time). If not, the setup code is
+   wrong for this device: report it to the technician.
 
-Any failure → abort and disconnect **without** sending the setup-code proof.
+Any failure → abort and disconnect **without** sending M4. Without M4 the
+device never derives record keys, so nothing more can happen in that session.
 
-### 4.4 Key schedule
+### 4.5 Record keys
 
 ```
-Z    = ECDH(configurator_ephemeral, device_ephemeral)      32 bytes, the shared X coordinate
-OKM  = HKDF-SHA256(IKM = Z,
-                   salt = nonce_c || nonce_d,               64 bytes
-                   info = "TETON-PROV-v1|keys|" || TH,
-                   L = 96)
-k_c2d  = OKM[0..32]     configurator → device AES-256-GCM key
-k_d2c  = OKM[32..64]    device → configurator AES-256-GCM key
-k_auth = OKM[64..96]    setup-code proof key
+k_c2d || k_d2c = HKDF-SHA256(IKM = K_shared, salt = none,
+                             info = "TETON-PROV-v1|keys|" || TH, L = 64)
+k_c2d = configurator → device AES-256-GCM key,  k_d2c = device → configurator
 ```
 
 ---
 
 ## 5. Encrypted records
 
-After M3 every message is wrapped:
+After M4 every message is wrapped:
 
 ```
-{"t":"enc","n":<counter>,"ct":b64(ciphertext || 16-byte tag)}
+{"t":"enc","n":<counter>,"iv":b64(12 bytes),"ct":b64(ciphertext || 16-byte tag)}
 
-key   = k_c2d (C→D) or k_d2c (D→C)
-nonce = dir || u64be(counter)              dir = "C2D\0" (43 32 44 00) or "D2C\0" (44 32 43 00)
-AAD   = "TETON-PROV-v1" || TH
-pt    = the inner JSON message bytes
+key = k_c2d (C→D) or k_d2c (D→C)
+iv  = 96 bits from the sender's crypto-module DRBG, fresh for every record
+AAD = "TETON-PROV-v1" || "|record|" || dir || u64be(n) || TH
+      dir = "C2D\0" (43 32 44 00) or "D2C\0" (44 32 43 00)
+pt  = pad(inner JSON message bytes)
+
+pad(m) = u16be(len(m)) || m || 00 00 … 00
+         with as many zero bytes as needed to make len(pt) the smallest
+         multiple of 256 that is >= 2 + len(m)
 ```
 
+* **Padding** hides the length of what is inside. A `set_wifi` with an SSID of
+  up to 32 bytes and a WPA2 passphrase (up to 63 characters or 64 hex digits),
+  or a WPA3 passphrase of up to 128 ASCII characters, fits in one 256-byte
+  block, so all such records are the same size. Only unusual content moves a
+  record to the next block (more than 71 characters that JSON must escape,
+  such as `"` or `\`, control characters in the SSID, or a long non-ASCII WPA3
+  passphrase), and that reveals only that it is longer. After
+  authentication, a receiver requires `len(pt)` to be a non-zero multiple of
+  256, `len(m) <= len(pt) - 2`, fewer than 256 padding bytes (the smallest
+  multiple), and every padding byte to be zero; anything else ends the session. A sender refuses to build a record whose message would
+  exceed 8192 bytes.
+
+* The IV is a fresh random 96-bit value generated by OpenSSL (Keymaker
+  supplies no IV when encrypting), never computed by the application, so no
+  bookkeeping bug can repeat a key/IV pair. Receivers take the IV from the record.
 * Counters start at **1** in each direction and increase by exactly 1.
   A receiver accepts only `n == last_received + 1`; anything else ends the session.
+  The counter, direction and session (TH) are authenticated through the AAD.
+* At most **1000 records per direction** per session (`kMaxRecordsPerKey`): far
+  below the 2^32 random-IV invocations SP 800-38D allows per key. A sender that
+  reaches it ends the session; a receiver rejects `n > 1000`.
 * A record that fails authentication ends the session.
 
 ---
 
-## 6. Setup-code proof
+## 6. Setup code and lockout
 
-First encrypted message from the configurator:
+The setup code is proven by SPAKE2+ (§4): confirmV in M3 proves the device holds
+the record for the code; confirmP in M4 proves the configurator knows it.
 
 ```
-C→D  {"t":"auth","proof":b64(HMAC-SHA256(k_auth, "TETON-PROV-v1|setup-code|" || code))}
-     code = the 8 ASCII digits, separators removed ("1234-5678" → "12345678")
-
-D→C  {"t":"auth_ok"}
-  or {"t":"error","code":"auth_failed","attempts_left":N}   then the device disconnects
+C→D  M4 {"t":"confirm","confirm":…}
+D→C  first record {"t":"auth_ok"}                                  correct code
+  or plaintext {"t":"error","code":"auth_failed","attempts_left":N}  then the device disconnects
 ```
+
+* `code` = the 8 ASCII digits, separators removed ("1234-5678" → "12345678").
 
 Device rules:
-* Before comparing, increment the persisted failure counter and write it to disk
-  (atomically). Reset to 0 only after a successful comparison (constant time).
-* After **5** consecutive failures the device is locked for 30 s; each further
-  failure doubles the lock, capped at 1 h. The lock survives reboots.
+* confirmV lets the peer test exactly one guess, so **every M1 the device
+  answers is an attempt**. Before sending M3, increment the persisted failure
+  counter and write it to disk (atomically); if the write fails, send nothing
+  and close (fail closed). Reset to 0 only after a correct M4 (constant-time
+  comparison). A peer that disconnects after M3 has still used its attempt.
+* When the counter reaches **5**, the device locks for 30 s from that attempt;
+  each further attempt doubles the lock, capped at 1 h. A correct M4 clears the
+  lock. The lock survives reboots.
 * While locked, the device answers M1 with plaintext
   `{"t":"error","code":"locked_out","retry_after":<seconds>}`.
-* Before `auth_ok`, the only accepted encrypted message is `auth`.
+* Before `auth_ok`, the device accepts only M1 and then M4; any encrypted record
+  is a protocol error.
 
 ---
 
@@ -228,12 +345,38 @@ D→C  {"t":"bye"}
 If the device is now provisioned it removes its GATT service, stops advertising
 and powers the Bluetooth adapter off.
 
+### 7.5 Errors inside records
+```
+D→C  {"t":"error","code":<code>,"msg":<text>}        "msg" is optional
+```
+
+| `code` | When | Session afterwards |
+|---|---|---|
+| `bad_request` | a request was understood but a field is invalid (for example a `set_wifi` passphrase outside §7.2's rules) | stays open; the configurator may send a corrected request |
+| `protocol` | a record or request could not be processed (wrong counter, failed tag, bad padding, unknown request) | the device closes the session after sending it |
+
+* `msg` is a short English description for logs, naming the field or rule
+  that failed (`"psk: must be 8-63 characters"`). The sender MUST NOT put any
+  value from the request in it. Configurators treat it as diagnostic text and
+  choose what to tell the technician from `code`.
+* A configurator closes the session on any code other than `bad_request`.
+* Before `auth_ok` the device has no channel, so these codes are never sent
+  in a record before it; errors at that stage are plaintext (§8).
+
 ---
 
 ## 8. Plaintext errors (before keys exist)
 
 `{"t":"error","code":<code>, …}` with `code` ∈ `version`, `busy`, `locked_out`
-(+`retry_after`), `protocol`. After keys exist, errors are sent inside records.
+(+`retry_after`), `auth_failed` (+`attempts_left`), `protocol`. After keys
+exist, errors are sent inside records (§7.5).
+
+A configurator accepts a plaintext error only until it has received
+`auth_ok`: before M2 (`version`, `busy`, `locked_out`, `protocol`) and while
+waiting for `auth_ok` (`auth_failed`, because the device has no keys when M4
+is wrong). After `auth_ok`, a plaintext error is a protocol violation: anyone
+on the radio path could have injected it, so the configurator ends the
+session without reporting the error.
 
 ---
 
@@ -246,7 +389,7 @@ and powers the Bluetooth adapter off.
 | `offline` | **off** | lost for longer than the retry window (default 24 h); stays offline |
 
 `keymaker-gateway reset` → `unprovisioned`: deletes the Wi-Fi profile and the
-provisioning state, keeps the device identity (key, certificate, setup code).
+provisioning state, keeps the device identity (key, certificate, SPAKE2+ record).
 
 ---
 
@@ -257,7 +400,8 @@ TETON:1;ID=3F9A2C;CODE=12345678;
 ```
 The configurator accepts this string in its input field (typed, pasted, or
 entered by a USB 2D barcode scanner, which behaves like a keyboard), or the ID
-and code typed separately.
+and code typed separately. The code exists only on the label and in the
+technician's hands; the device holds the SPAKE2+ record derived from it.
 
 ---
 
@@ -271,10 +415,15 @@ future mobile configurator could carry the same envelope in a QR code.
 profile JSON = {"v":1,"name":"St Marys Wing 4","ssid":"…","security":"wpa2","psk":"…",
                 "hidden":false,"country":"US"}
 
-envelope text = "TETONPROFILE1:" || b64( salt(16) || nonce(12) || ciphertext || tag(16) )
+envelope text = "TETONPROFILE1:" || b64( salt(16) || iv(12) || ciphertext || tag(16) )
 key  = PBKDF2-HMAC-SHA256(passphrase UTF-8, salt, 600000 iterations, 32 bytes)
-AES-256-GCM(key, nonce, plaintext = profile JSON, AAD = "TETON-PROFILE-v1")
+AES-256-GCM(key, iv, plaintext = profile JSON, AAD = "TETON-PROFILE-v1")
 ```
+
+* PBKDF2 parameters meet SP 800-132's lower bounds (salt 128 bits, ≥ 1000
+  iterations, 256-bit key), and OpenSSL's checks for them are switched on.
+* Passphrases shorter than **12 characters** are refused when a profile is created.
+* The IV is generated by OpenSSL, as for records (§5).
 
 File extension: `.tetonprofile` (contains the envelope text).
 
@@ -285,19 +434,68 @@ File extension: `.tetonprofile` (contains the envelope text).
 | Name | Value |
 |---|---|
 | Protocol label | `TETON-PROV-v1` |
-| Nonce length | 32 bytes |
+| SPAKE2+ context | `TETON-PROV-v1\|spake2plus` |
+| SPAKE2+ PBKDF2 iterations | 100 000 |
+| SPAKE2+ share / confirmation | 65 / 32 bytes |
 | Max message | 8192 bytes |
-| Max setup-code failures before lock | 5 |
+| Record IV | 12 bytes, random from OpenSSL |
+| Record padding block | 256 bytes |
+| BLE link | LE Secure Connections only, Just Works, 16-byte key, no bonding |
+| Max records per direction per session | 1000 |
+| Min site-profile passphrase | 12 characters |
+| Attempts (answered M1s) before lock | 5 |
 | Lock duration | 30 s doubling, max 3600 s |
 | Handshake / idle / session timeout | 30 s / 120 s / 600 s |
 | Wi-Fi retry window before `offline` | 24 h (configurable) |
 
 ---
 
-## 13. Security notes (demo scope)
+## 13. Cryptographic algorithms
+
+| Use | Algorithm | Reference |
+|---|---|---|
+| Key exchange + setup-code authentication | SPAKE2+ P256-SHA256-HKDF-HMAC-SHA256 | RFC 9383 |
+| SPAKE2+ registration (w0, w1) | PBKDF2-HMAC-SHA256, 100 000 iterations, per-device salt | RFC 9383 §3.2, RFC 8018 |
+| Device authentication, signed results | ECDSA P-256 with SHA-256 | FIPS 186-5 |
+| Record keys | HKDF-SHA256 | RFC 5869 |
+| Records, site profiles | AES-256-GCM, 96-bit random IV from OpenSSL, 128-bit tag | SP 800-38D |
+| Transcript hashes | SHA-256 | FIPS 180-4 |
+| BLE link encryption | LE Secure Connections (P-256 ECDH), AES-CCM | Bluetooth Core Specification, Vol 3 Part H |
+| Site-profile key | PBKDF2-HMAC-SHA256, 600 000 iterations | RFC 8018 |
+
+SPAKE2+ is not a NIST-approved key-establishment scheme, so the protocol is not
+designed for FIPS 140-3 environments.
+
+---
+
+## 14. Security notes (demo scope)
 
 * The demo CA private key is in this repository on purpose; demo trust is public.
-* Device keys are software keys (`/var/lib/keymaker/device.key`, mode 0600). Production
-  would use a TPM or secure element.
+  Even so, a fake gateway with a self-made certificate gets no Wi-Fi credentials:
+  it cannot produce confirmV without the device's SPAKE2+ record.
+* Device keys and the SPAKE2+ record are software files under `/var/lib/keymaker/`
+  (mode 0600). Production would use a TPM or secure element.
+* Someone who extracts a device's record (w0, L) can impersonate that device's
+  half of SPAKE2+, and can recover its 8-digit code by brute force (10^8 tries ×
+  100 000 PBKDF2 iterations). The per-device salt prevents precomputing this for
+  many devices at once.
 * Residual risk: anyone holding a device label can point that device at a network
   of their choice. Technician authorization is out of scope for v1.
+
+---
+
+## 15. Threats
+
+| Threat | BLE link layer (§2.5) | This protocol (§4–§7) | Result |
+|---|---|---|---|
+| Passive eavesdropping | Protected, because legacy pairing is refused | Protected independently: SPAKE2+ keys, AES-256-GCM records, forward secrecy | Covered twice. A recording reveals nothing about the code or the credentials, even if the code leaks later |
+| Offline guessing of the setup code from a recording | — | Impossible: nothing on the air lets a guess be tested | Covered |
+| Online guessing of the setup code | — | One guess per connection; persistent lockout (§6) | About 8 760 guesses a year at the lock cap, out of 10^8 |
+| Man in the middle | Not protected (Just Works) | Protected: certificate, signature over TH2, SPAKE2+ confirmations, transcript-bound keys, authenticated counters | Covered. A MITM can relay and cut the connection, nothing else |
+| Fake gateway | — | Fails the certificate check, or cannot produce confirmV | Never receives credentials |
+| Replay, reorder, reflection, injection of records | — | Counters, direction tags and TH in the AAD; GCM tags | Rejected; session ends |
+| Injected plaintext error after authentication (a fake `locked_out`, say) | Protected against passive attackers only | Configurator refuses plaintext errors after `auth_ok` (§8) | Session ends; nothing misleading reaches the technician |
+| Message length analysis | Not protected | Record padding (§5) | Credential lengths hidden within 256-byte blocks |
+| Tracking | Configurator uses private addresses (§2.5) | — | Gateways only advertise while unprovisioned and their ID is public anyway |
+| Denial of service | Not protected (jamming, disconnects) | Lockout can be triggered by anyone in range | Accepted: at most a 1-hour delay per lock, the technician sees `locked_out` with `retry_after` |
+| Metadata | Advertising is public | — | Visible: that a session happened, when, and the gateway's ID |
