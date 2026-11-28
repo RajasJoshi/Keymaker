@@ -1356,9 +1356,9 @@ the file explicitly (`--config-file`) so no other `.clang-tidy` can be picked up
 
 ### 16.5 CI (`.github/workflows/ci.yml`)
 
-On pushes to `main`, on `stage-*` / `v*` tags, on pull requests, and when
-started by hand (`workflow_dispatch`); pushing another branch alone does not
-run it. Ubuntu 24.04: reference vectors, clang-format,
+On pushes to `main`, `dev` and `stage*` branches, on `stage-*` / `v*` tags,
+on pull requests, and when started by hand (`workflow_dispatch`, offered by
+GitHub only once the workflow is on the default branch). Ubuntu 24.04: reference vectors, clang-format,
 `asan-ubsan` on amd64 and arm64, `tsan`, `release` on both architectures with
 the hardening check, clang-tidy, a 60 s fuzz run per target, and a check that
 the air captures contain neither the demo password nor the setup code.

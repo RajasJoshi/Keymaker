@@ -1,11 +1,13 @@
 # Stage 2 CI: the full safety gate on Ubuntu 24.04, amd64 and arm64. Runs on
-# pushes to main, on stage-*/v* tags, on pull requests, and by hand
-# (workflow_dispatch). Packaging (.deb + SBOM) is added in stage 3/6.
+# pushes to main, dev and stage* branches, on stage-*/v* tags, on pull
+# requests, and by hand (workflow_dispatch; GitHub shows that button only once
+# this file is on the default branch). Packaging (.deb + SBOM) is added in
+# stage 3/6.
 name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev, 'stage*']
     tags: ['stage-*', 'v*']
   pull_request:
   workflow_dispatch:
