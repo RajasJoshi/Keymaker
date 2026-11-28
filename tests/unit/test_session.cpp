@@ -207,7 +207,7 @@ TEST(Session, FullProvisioningWithRetryAndNoPlaintextOnAir) {
     EXPECT_FALSE(air.contains(kCode));
     EXPECT_FALSE(air.contains(kSsid)) << "even the network name is encrypted";
     EXPECT_TRUE(air.contains(R"("t":"enc")"));
-    EXPECT_EQ(store.load().failures, 0U);
+    EXPECT_EQ(store.state.failures, 0U);
 }
 
 TEST(Session, RequestsRefusedBeforeSetupCodeAccepted) {
@@ -221,12 +221,12 @@ TEST(Session, RequestsRefusedBeforeSetupCodeAccepted) {
 TEST(Session, WrongSetupCodeIsDetectedByTheConfiguratorAndCounted) {
     MemoryAttemptStore store;
     Air air;
-    auto [cfg, m1] = ConfiguratorSession::start(anchor(), label("00000000"), kNow);
+    auto [cfg, m1] = ConfiguratorSession::start(anchor(), label("0000000000"), kNow);
     DeviceSession dev(genuine());
     const auto r = handshake(cfg, m1, dev, store, kNow, air);
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind(), ErrorKind::WrongCode) << "the gateway's confirmV does not match our code";
-    EXPECT_EQ(store.load().failures, 1U) << "counted when the gateway answered, before anything else";
+    EXPECT_EQ(store.state.failures, 1U) << "counted when the gateway answered, before anything else";
     EXPECT_FALSE(air.contains(R"("t":"confirm")")) << "configurator never sends M4";
     EXPECT_FALSE(air.contains(R"("t":"enc")")) << "no keys, nothing encrypted";
     EXPECT_FALSE(cfg.request_set_wifi(creds(kPsk)).has_value());
@@ -235,7 +235,7 @@ TEST(Session, WrongSetupCodeIsDetectedByTheConfiguratorAndCounted) {
 TEST(Session, GatewayRejectsAWrongConfirmationAndReportsAttemptsLeft) {
     // A configurator that does not know the code can still send *something* as M4.
     MemoryAttemptStore store;
-    auto [cfg, m1] = ConfiguratorSession::start(anchor(), label("00000000"), kNow);
+    auto [cfg, m1] = ConfiguratorSession::start(anchor(), label("0000000000"), kNow);
     DeviceSession dev(genuine());
     ASSERT_EQ(sends(dev.handle(m1, store, kNow)).size(), 2U);
     const std::string bogus = R"({"t":"confirm","confirm":")" + base64::encode(Bytes(32, 0xAB)) + R"("})";
@@ -243,29 +243,46 @@ TEST(Session, GatewayRejectsAWrongConfirmationAndReportsAttemptsLeft) {
     EXPECT_EQ(std::get<device::SendEvent>(ev.at(0)).bytes,
               to_bytes(R"({"t":"error","code":"auth_failed","attempts_left":4})"));
     EXPECT_TRUE(closed_with(ev, "wrong setup code"));
-    EXPECT_EQ(store.load().failures, 1U);
+    EXPECT_EQ(store.state.failures, 1U);
 }
 
 TEST(Session, AbandonedHandshakeStillCostsAnAttempt) {
     // Taking confirmV and disconnecting must not give free guesses.
     MemoryAttemptStore store;
     for (int i = 0; i < 3; ++i) {
-        auto [cfg, m1] = ConfiguratorSession::start(anchor(), label("11111111"), kNow);
+        auto [cfg, m1] = ConfiguratorSession::start(anchor(), label("1111111111"), kNow);
         DeviceSession dev(genuine());
         (void)dev.handle(m1, store, kNow); // ... and walk away
     }
-    EXPECT_EQ(store.load().failures, 3U);
+    EXPECT_EQ(store.state.failures, 3U);
 }
 
 TEST(Session, CorrectCodeIsRefusedWhenTheAttemptCounterCannotBeSaved) {
     // Fail closed: if the counter cannot be persisted, the code is not checked.
     struct BrokenStore final : device::AttemptStore {
-        device::AttemptState load() override { return {}; }
+        Result<device::AttemptState> load() override { return device::AttemptState{}; }
         keymaker::Status save(const device::AttemptState& /*state*/) override {
             return keymaker::fail(ErrorKind::Io, "disk full");
         }
     };
     BrokenStore store;
+    Air air;
+    auto [cfg, m1] = ConfiguratorSession::start(anchor(), label(kCode), kNow);
+    DeviceSession dev(genuine());
+    const auto r = handshake(cfg, m1, dev, store, kNow, air);
+    EXPECT_FALSE(r.has_value() && std::holds_alternative<configurator::Authenticated>(*r));
+    EXPECT_TRUE(dev.is_closed());
+    EXPECT_FALSE(air.contains(R"("t":"device_auth")")) << "confirmV is never revealed";
+}
+
+TEST(Session, CorrectCodeIsRefusedWhenTheAttemptCounterCannotBeRead) {
+    // A damaged counter file must not read as "no failures yet": that would
+    // turn corrupting the file into unlimited guesses. Fail closed instead.
+    struct DamagedStore final : device::AttemptStore {
+        Result<device::AttemptState> load() override { return keymaker::fail(ErrorKind::Io, "attempts.json: invalid"); }
+        keymaker::Status save(const device::AttemptState& /*state*/) override { return {}; }
+    };
+    DamagedStore store;
     Air air;
     auto [cfg, m1] = ConfiguratorSession::start(anchor(), label(kCode), kNow);
     DeviceSession dev(genuine());
@@ -285,9 +302,9 @@ TEST(Session, LockoutAfterFiveFailuresPersistsAndDoubles) {
         return handshake(cfg, m1, dev, store, now, air);
     };
     for (std::uint32_t i = 1; i <= 5; ++i) {
-        const auto r = attempt("00000000", kNow);
+        const auto r = attempt("0000000000", kNow);
         EXPECT_EQ(r.error().kind(), ErrorKind::WrongCode);
-        EXPECT_EQ(store.load().failures, i);
+        EXPECT_EQ(store.state.failures, i);
     }
     // 6th try, even with the right code: locked for 30 s.
     auto ev = attempt(kCode, kNow + 1).value();
@@ -298,11 +315,11 @@ TEST(Session, LockoutAfterFiveFailuresPersistsAndDoubles) {
     EXPECT_EQ(std::get<configurator::DeviceErrorEvent>(ev).code, "locked_out");
     // After the lock, another wrong code locks for 60 s.
     const std::uint64_t t = kNow + 31;
-    EXPECT_EQ(attempt("00000000", t).error().kind(), ErrorKind::WrongCode);
-    EXPECT_EQ(store.load().locked_until, t + 60);
+    EXPECT_EQ(attempt("0000000000", t).error().kind(), ErrorKind::WrongCode);
+    EXPECT_EQ(store.state.locked_until, t + 60);
     // Then the right code works and resets the counter.
     EXPECT_TRUE(std::holds_alternative<configurator::Authenticated>(attempt(kCode, t + 61).value()));
-    EXPECT_EQ(store.load(), (device::AttemptState{0, 0, t + 61}));
+    EXPECT_EQ(store.state, (device::AttemptState{0, 0, t + 61}));
 }
 
 // ------------------------------------------------------------------ fake devices
@@ -422,12 +439,13 @@ TEST(Session, PlaintextErrorAfterTheChannelIsOpenIsRejected) {
 }
 
 TEST(Session, PlaintextErrorsBeforeTheChannelIsOpenAreReported) {
-    // Before M2 (busy, locked_out, version) and while waiting for auth_ok
+    // Before M2 (locked_out, version) and while waiting for auth_ok
     // (auth_failed) the device has no keys, so plaintext is the only option.
     auto [cfg, m1] = ConfiguratorSession::start(anchor(), label(kCode), kNow);
-    const auto ev = cfg.handle(msg::plain_error("busy", std::nullopt)).value();
-    EXPECT_EQ(std::get<configurator::DeviceErrorEvent>(ev).code, "busy");
-    EXPECT_FALSE(cfg.handle(msg::plain_error("busy", std::nullopt)).has_value()) << "closed after the error";
+    const auto ev = cfg.handle(msg::plain_error("locked_out", 30)).value();
+    EXPECT_EQ(std::get<configurator::DeviceErrorEvent>(ev).code, "locked_out");
+    EXPECT_EQ(std::get<configurator::DeviceErrorEvent>(ev).retry_after, std::optional<std::uint64_t>(30));
+    EXPECT_FALSE(cfg.handle(msg::plain_error("locked_out", 30)).has_value()) << "closed after the error";
 }
 
 TEST(Session, EncryptedBadRequestKeepsTheSessionOpenOtherErrorsCloseIt) {
@@ -658,14 +676,17 @@ TEST(Session, WifiCredentialsValidation) {
 }
 
 TEST(Session, LabelsAndSetupCodes) {
-    const auto l = Label::parse(" TETON:1;ID=3f9a2c;CODE=4821-3907; ").value();
+    const auto l = Label::parse(" TETON:1;ID=3f9a2c;CODE=48213-90756; ").value();
     EXPECT_EQ(l.device_id, "3F9A2C");
-    EXPECT_EQ(l.setup_code.digits(), "48213907");
-    EXPECT_EQ(l.setup_code.formatted(), "4821-3907");
+    EXPECT_EQ(l.setup_code.digits(), "4821390756");
+    EXPECT_EQ(l.setup_code.formatted(), "48213-90756");
+    EXPECT_EQ(SetupCode::parse("48213 90756").value().digits(), "4821390756");
     EXPECT_FALSE(Label::parse("TETON:1;ID=3F9A2C;").has_value());
     EXPECT_FALSE(Label::parse("WIFI:S:x;;").has_value());
     EXPECT_FALSE(Label::make("3F9A2", kCode).has_value());
-    EXPECT_FALSE(Label::make("3F9A2C", "1234567").has_value());
+    EXPECT_FALSE(Label::make("3F9A2C", "48213907").has_value()) << "old 8-digit labels are refused";
+    EXPECT_FALSE(Label::make("3F9A2C", "48213907561").has_value());
+    EXPECT_FALSE(Label::make("3F9A2C", "48213-9075x").has_value());
 }
 
 TEST(Session, SiteProfileRoundtripAndWrongPassphrase) {

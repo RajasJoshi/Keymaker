@@ -32,6 +32,7 @@ set(KEYMAKER_HARDEN_COMPILE
   -fno-delete-null-pointer-checks
   -fstrict-flex-arrays=3
   -D_GLIBCXX_ASSERTIONS                 # bounds-checked std:: containers
+  -grecord-command-line                 # flags in the debug info: check-hardening.sh verifies FORTIFY from them
 )
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   list(APPEND KEYMAKER_HARDEN_COMPILE -fcf-protection=full)       # CET: IBT + shadow stack

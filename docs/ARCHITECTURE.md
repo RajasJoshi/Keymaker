@@ -218,7 +218,7 @@ that should only run once the gateway is online declares
 no Keymaker code at all.
 
 The agent also logs to the journal with structured fields (`KEYMAKER_EVENT`,
-`KEYMAKER_STATE`, `KEYMAKER_OUTCOME`), so `journalctl KEYMAKER_EVENT=result`
+`KEYMAKER_STATE` on every entry, `KEYMAKER_OUTCOME` on results), so `journalctl KEYMAKER_EVENT=result`
 shows every provisioning outcome.
 
 ### 3.3 Typical uses
@@ -269,7 +269,7 @@ shows every provisioning outcome.
 | 3 | gateway agent split into library and daemon; D-Bus status interface with `Reset()`; state file; `keymaker-provisioned.target`; structured journal fields; `GATEWAY.md` documents all of it |
 | 4 | provisioning engine; message catalogue; CLI wizard (no-argument mode); JSON mode |
 | 5 | `--loop` in the wizard; site profiles, CSV export and `verify-receipts` through the same engine |
-| 6 | `.deb` contents: desktop launcher (`keymaker`); systemd units, D-Bus policy and the `keymaker` and `keymaker-admin` groups (`keymaker-gateway`) |
+| 6 | `.deb` contents: desktop launcher (`keymaker`); systemd units, D-Bus policy and the `keymaker` and `keymaker-admin` groups (`teton-gateway`) |
 | 7 | tests: an unprivileged caller cannot call `Reset()`; no secret appears in JSON mode, the state file, D-Bus or the journal |
 | 8 | final user docs for technicians and for whoever integrates the gateway application |
 | after v1.0.0 | GUI over JSON mode |

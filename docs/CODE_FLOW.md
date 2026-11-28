@@ -3,7 +3,7 @@
 How the code is organised and how data moves through it. Diagrams are
 [Mermaid](https://mermaid.js.org/) and render directly on GitHub.
 
-Status legend: solid boxes exist today (stages 1–2); dashed boxes are planned
+Status legend: solid boxes exist today (stages 1–3); dashed boxes are planned
 (stage in brackets). The code is C++23, built with Clang 19+.
 
 * [1. Libraries and source files](#1-libraries-and-source-files)
@@ -21,6 +21,7 @@ Status legend: solid boxes exist today (stages 1–2); dashed boxes are planned
 * [13. Safety tooling](#13-safety-tooling)
 * [14. Fuzzing](#14-fuzzing)
 * [15. Memory safety rules in the code](#15-memory-safety-rules-in-the-code)
+* [16. Gateway agent (stage 3)](#16-gateway-agent-stage-3)
 
 ---
 
@@ -28,10 +29,15 @@ Status legend: solid boxes exist today (stages 1–2); dashed boxes are planned
 
 ```mermaid
 flowchart TB
-    subgraph bins["Executables (planned)"]
-        GW["keymaker-gateway<br/>(stage 3)"]
+    subgraph bins["Executables"]
+        GW["keymaker-gateway<br/>gateway/glib/: BlueZ, NetworkManager,<br/>status service (GDBus, libnm)"]
         CFG["keymaker<br/>command-line configurator<br/>(stages 4-5)"]
         FAC["keymaker-factory<br/>(stages 4-5)"]
+    end
+
+    subgraph gw["gateway/ : keymaker_gateway (no GLib, no radio)"]
+        AG["agent.cpp<br/>Agent: lifecycle, one session,<br/>timers, Wi-Fi bookkeeping"]
+        GF["files.cpp<br/>attempt counter, state, identity<br/>(atomic writes, fail closed)"]
     end
 
     subgraph link["link/ : keymaker_link"]
@@ -56,8 +62,10 @@ flowchart TB
         AEAD["aead.cpp<br/>AES-256-GCM, module-generated IV"]
     end
 
-    GW -.-> DEV
-    GW -.-> TRAITS
+    GW --> AG
+    GW --> GF
+    AG --> DEV
+    AG --> CHK
     CFG -.-> CONF
     CFG -.-> TRAITS
     CFG -.-> PRF
@@ -91,7 +99,7 @@ flowchart TB
     CERT --> OSSL
 
     classDef planned stroke-dasharray: 5 5
-    class GW,CFG,FAC planned
+    class CFG,FAC planned
 ```
 
 `keymaker_core` holds every security decision and never touches a radio,
@@ -168,7 +176,7 @@ sequenceDiagram
     participant N as Wi-Fi network
 
     T->>C: label (ID 3F9A2C + setup code)
-    Note over C: start(): w0, w1 = PBKDF2(code, ID)<br/>Prover: random x, shareP = xP + w0M
+    Note over C: start(): w0, w1 = scrypt(code, ID)<br/>Prover: random x, shareP = xP + w0M
     C->>D: M1 hello {v, shareP}
     Note over D: on_hello(): version, lockout,<br/>respond(): random y, shareV = yP + w0N,<br/>Z, V, keys from its record (w0, L)
     Note over D: failures + 1 saved BEFORE M3
@@ -248,7 +256,7 @@ extensions itself.
 
 ```mermaid
 flowchart TD
-    CODE["setup code + device ID"] --> PB["PBKDF2-SHA256, 100k iterations,<br/>salt = SHA-256(label, spake2plus-salt, ID)"]
+    CODE["10-digit setup code + device ID"] --> PB["scrypt N=2^17 r=8 p=1 (128 MiB),<br/>salt = SHA-256(label, spake2plus-salt, ID)"]
     PB --> W["w0, w1 (configurator, every session)"]
     W --> REC["factory: record = w0, L = w1 P<br/>(the gateway stores only this)"]
 
@@ -360,7 +368,7 @@ stateDiagram-v2
     [*] --> AwaitHello : start() returns M1
     AwaitHello --> AwaitDeviceAuth : M2 ok, certificate verified, SPAKE2+ finished
     AwaitHello --> Closed : certificate rejected, wrong device or invalid share
-    AwaitHello --> Closed : device error (busy, locked_out)
+    AwaitHello --> Closed : device error (version, locked_out)
     AwaitDeviceAuth --> AwaitAuthOk : signature ok and confirmV ok, send M4
     AwaitDeviceAuth --> Closed : bad signature
     AwaitDeviceAuth --> Closed : confirmV mismatch (WrongCode)
@@ -426,9 +434,12 @@ flowchart TB
         SP2 --> PY["tests/vectors/generate.py<br/>+ Python cryptography"]
         PY --> VEC["handshake_v1.json<br/>56 pinned values"]
     end
-    subgraph gtest["ctest (GoogleTest, 55 tests)"]
+    subgraph gtest["ctest (GoogleTest, 80 tests + 2 on D-Bus)"]
         TV["test_vectors.cpp<br/>11 tests: byte-for-byte vs reference"]
-        TS["test_session.cpp<br/>34 tests: normal flow + attacks"]
+        TS["test_session.cpp<br/>35 tests: normal flow + attacks"]
+        TG["test_gateway.cpp + test_gateway_files.cpp<br/>23 tests: agent core and its files"]
+        TD["test_status_service.cpp<br/>2 tests under dbus-run-session"]
+        TPY["Gateway.PythonConfiguratorOverSim<br/>tests/hw/provision.py vs the real agent<br/>(tests/sim/sim_gateway.cpp)"]
         TP["test_spake2plus.cpp<br/>6 tests: RFC 9383 vector, hostile shares"]
         TE["test_e2e.cpp<br/>2 tests: real sockets, 2 threads, air capture"]
         TB["test_base64.cpp<br/>2 tests: strict decoding"]
@@ -444,6 +455,7 @@ flowchart TB
         J5["release: amd64 + arm64<br/>+ check-hardening.sh"]
         J6["tidy: clang-tidy, findings are errors"]
         J7["fuzz: 8 targets x 60 s"]
+        J8["gateway-deb: Ubuntu 24.04 + Debian 13,<br/>amd64 + arm64: teton-gateway + keymaker .deb, SBOMs"]
     end
     ref --> J1
     gtest --> J3
@@ -505,3 +517,58 @@ round-trip (base64, labels, result bodies, profiles, chunking).
 | Sessions keep their identity alive | `std::shared_ptr<const DeviceIdentity>` |
 | Fail closed | the SPAKE2+ attempt is written to disk before confirmV is sent; a failed write closes the session |
 | No IV chosen by Keymaker | AES-GCM IVs come from the crypto module's DRBG (`aead::seal`); the explicit-IV path exists only for test vectors and fuzzing |
+
+## 16. Gateway agent (stage 3)
+
+`gateway::Agent` (`gateway/src/agent.cpp`) is sans-IO like the sessions: the
+daemon (`gateway/glib/main.cpp`) turns BlueZ, NetworkManager and D-Bus events
+into calls on it and carries out the `Action`s it returns. Full design:
+`docs/GATEWAY.md`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unprovisioned : start(), no state file
+    [*] --> Provisioned : start(), state.json says so (Bluetooth stays off)
+    [*] --> Refused : start(), damaged state.json
+    Refused --> [*] : exit (fail closed, no advertising)
+    state Unprovisioned {
+        [*] --> Advertising
+        Advertising --> Session : on_connected (advertising off)
+        Session --> Advertising : disconnect / timeout / finish without success
+        note right of Session
+            a second central is refused at pairing,
+            gets ATT errors on writes, INFO says busy,
+            and is never notified (PROTOCOL 2.3)
+        end note
+    }
+    Unprovisioned --> Provisioned : session ends after a SENT signed success (Bluetooth off)
+    Provisioned --> Offline : Keymaker's connection down for the retry window (24 h)
+    Offline --> Provisioned : connection up again
+    Provisioned --> Unprovisioned : Reset() (attempt counter kept)
+    Offline --> Unprovisioned : Reset()
+```
+
+```mermaid
+sequenceDiagram
+    participant BZ as bluetoothd
+    participant D as daemon (glib/)
+    participant A as Agent
+    participant S as DeviceSession
+    participant NM as NetworkManager
+    BZ->>D: WriteValue(chunk, device, mtu)
+    D->>A: on_write(conn, chunk, mtu, now)
+    A->>A: Reassembler.push
+    A->>S: handle(message, attempts, unix_s)
+    S-->>A: SendEvent / RequestEvent(set_wifi) / CloseEvent
+    A-->>D: Notify(chunks of status "connecting"), ApplyWifi(creds)
+    D->>BZ: PropertiesChanged(TX Value) per chunk
+    D->>NM: country (netlink), add_and_activate("Keymaker Wi-Fi")
+    NM-->>D: device state ACTIVATED (or FAILED + reason)
+    D->>A: on_wifi_result(outcome)
+    A->>S: reply_result(body + boot_id, uptime)
+    A-->>D: Notify(signed result), Publish(status)
+    Note over A: provisioned only once the success result was sent;<br/>finish or disconnect then turns Bluetooth off
+```
+
+Timers: the agent reports `next_deadline_ms()`; the daemon keeps exactly one
+GLib timeout armed for it and calls `on_timer()`.

@@ -63,7 +63,7 @@ TEST(Spake2Plus, Rfc9383TestVector) {
 TEST(Spake2Plus, RandomRunsAgreeAndDifferentCodesDoNot) {
     const auto params = spake2plus::keymaker_params("3F9A2C");
     const auto good = spake2plus::derive_secrets(SetupCode::parse(kCode).value(), "3F9A2C");
-    const auto bad = spake2plus::derive_secrets(SetupCode::parse("48213908").value(), "3F9A2C");
+    const auto bad = spake2plus::derive_secrets(SetupCode::parse("4821390757").value(), "3F9A2C");
     const auto rec = spake2plus::make_record(good);
 
     const auto p1 = spake2plus::Prover::start(good, params);
@@ -83,6 +83,16 @@ TEST(Spake2Plus, RandomRunsAgreeAndDifferentCodesDoNot) {
     EXPECT_FALSE(crypto::equal_ct(kb.confirm_v, rb.keys.confirm_v));
     EXPECT_FALSE(crypto::equal_ct(kb.confirm_p, rb.keys.confirm_p));
     EXPECT_NE(kb.k_shared.bytes, rb.keys.k_shared.bytes);
+}
+
+TEST(Spake2Plus, ScryptMatchesRfc7914) {
+    // RFC 7914 §12, third vector: the password hashing step on its own.
+    const std::string_view pw = "pleaseletmein";
+    const std::string_view salt = "SodiumChloride";
+    std::array<std::uint8_t, 64> out{};
+    crypto::scrypt(as_bytes(pw), as_bytes(salt), {.n = 16384, .r = 8, .p = 1}, out);
+    EXPECT_EQ(to_vec(out), unhex("7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2"
+                                 "d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887"));
 }
 
 TEST(Spake2Plus, TheRecordIsBoundToTheDeviceId) {

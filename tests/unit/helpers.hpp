@@ -19,7 +19,7 @@ namespace keymaker::test {
 
 /// Inside the vector device certificate's validity (2026-11-26 .. 2036-11-23).
 inline constexpr std::uint64_t kNow = 1'800'000'000;
-inline constexpr std::string_view kCode = "48213907";
+inline constexpr std::string_view kCode = "4821390756";
 inline constexpr std::string_view kPsk = "Wing4-Clinical!";
 inline constexpr std::string_view kSsid = "StMarys-Devices";
 
@@ -67,13 +67,20 @@ inline cert::TrustAnchor anchor() {
 }
 
 /// The SPAKE2+ record the factory would store for `id` with setup code kCode.
-/// Cached: deriving it costs 100 000 PBKDF2 iterations.
+/// Cached, because each derivation is a 128 MiB scrypt run. The vector device's
+/// record comes straight from the vectors (Vectors.Spake2PlusRegistration checks
+/// that deriving it gives the same bytes), so most test processes derive nothing.
 inline const spake2plus::VerifierRecord& record_for(const std::string& id) {
     static std::map<std::string, spake2plus::VerifierRecord> cache;
     auto it = cache.find(id);
     if (it == cache.end()) {
-        const auto code = SetupCode::parse(kCode).value();
-        it = cache.emplace(id, spake2plus::make_record(spake2plus::derive_secrets(code, id))).first;
+        if (id == vectors().at("device_id").get<std::string>() &&
+            kCode == vectors().at("setup_code").get<std::string>()) {
+            it = cache.emplace(id, spake2plus::VerifierRecord::from_bytes(vbin("w0_hex"), vbin("L_hex")).value()).first;
+        } else {
+            const auto code = SetupCode::parse(kCode).value();
+            it = cache.emplace(id, spake2plus::make_record(spake2plus::derive_secrets(code, id))).first;
+        }
     }
     return it->second;
 }

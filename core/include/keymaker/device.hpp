@@ -47,7 +47,9 @@ struct AttemptState {
 };
 
 /// Where the gateway persists AttemptState. save() must be atomic and durable
-/// before returning; on error the session fails closed.
+/// before returning. load() reports a damaged or unreadable store as an error
+/// (a missing store is a fresh AttemptState, not an error). On either error
+/// the session fails closed: nothing derived from the SPAKE2+ record is sent.
 class AttemptStore {
   public:
     AttemptStore() = default;
@@ -56,7 +58,7 @@ class AttemptStore {
     AttemptStore(AttemptStore&&) = delete;
     AttemptStore& operator=(AttemptStore&&) = delete;
     virtual ~AttemptStore() = default;
-    virtual AttemptState load() = 0;
+    virtual Result<AttemptState> load() = 0;
     virtual keymaker::Status save(const AttemptState& state) = 0;
 };
 
@@ -64,7 +66,7 @@ class AttemptStore {
 class MemoryAttemptStore final : public AttemptStore {
   public:
     AttemptState state;
-    AttemptState load() override { return state; }
+    Result<AttemptState> load() override { return state; }
     keymaker::Status save(const AttemptState& s) override {
         state = s;
         return {};

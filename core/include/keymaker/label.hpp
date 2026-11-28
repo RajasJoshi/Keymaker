@@ -1,22 +1,26 @@
-// The device label: TETON:1;ID=3F9A2C;CODE=12345678;  (PROTOCOL §10)
+// The device label: TETON:1;ID=3F9A2C;CODE=1234567890;  (PROTOCOL §10)
 #pragma once
 
 #include "keymaker/bytes.hpp"
 #include "keymaker/error.hpp"
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
 namespace keymaker {
 
-/// The 8-digit setup code, separators removed. Stored as a Secret.
+/// Digits in a setup code (PROTOCOL §6): 10^10 codes, uniformly random.
+inline constexpr std::size_t kSetupCodeDigits = 10;
+
+/// The 10-digit setup code, separators removed. Stored as a Secret.
 class SetupCode {
   public:
-    /// Accepts 12345678, 1234-5678, 1234 5678.
+    /// Accepts 1234567890, 12345-67890, 12345 67890 (dashes and spaces anywhere).
     static Result<SetupCode> parse(std::string_view text);
 
     [[nodiscard]] std::string_view digits() const noexcept { return digits_.view(); }
-    /// "1234-5678", for labels.
+    /// "12345-67890", for labels and screens.
     [[nodiscard]] std::string formatted() const;
     bool operator==(const SetupCode&) const = default;
 

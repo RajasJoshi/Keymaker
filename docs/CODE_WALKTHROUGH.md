@@ -1,6 +1,7 @@
-# Keymaker code walkthrough (Stage 2)
+# Keymaker code walkthrough (Stages 2–3)
 
-This document explains the Stage 2 code in depth: what each part does, how it
+This document explains the code in depth (the Stage 2 core, and the Stage 3
+gateway agent in §20): what each part does, how it
 does it, and *why* it is built that way. It is meant to be read alongside the
 source. `docs/PROTOCOL.md` says what must happen on the wire;
 `docs/CODE_FLOW.md` has the diagrams; this file explains the code in between.
@@ -28,6 +29,7 @@ Code snippets are copied from the source and shortened where marked `…`.
 17. [One session, step by step](#17-one-session-step-by-step)
 18. [How to change things safely](#18-how-to-change-things-safely)
 19. [Known limits](#19-known-limits)
+20. [The gateway agent (Stage 3)](#20-the-gateway-agent-stage-3)
 
 ---
 
@@ -385,6 +387,9 @@ session.
 * `hkdf_sha256(ikm, salt, info, length)`: RFC 5869 HKDF. An empty salt means
   the RFC default (zeros); the salt parameter is simply omitted.
 * `hmac_sha256(key, data)`.
+* `scrypt(password, salt, {n, r, p}, out)`: RFC 7914 through OpenSSL's `SCRYPT`
+  KDF, with the memory limit set to exactly what the parameters need. Used
+  only for the SPAKE2+ registration (§5.2).
 * `equal_ct(a, b)`: `CRYPTO_memcmp`. **Every comparison of secret-derived
   values uses it** (the SPAKE2+ confirmations). A normal `==` stops at the first
   differing byte, so its timing reveals how many leading bytes matched.
@@ -437,19 +442,23 @@ derived from the code, not the code itself.
 ### 5.2 Registration: from code to stored record
 
 ```cpp
-ProverSecrets derive_secrets(ByteView password, const Params& params, ByteView salt, std::uint32_t iterations);
+ProverSecrets derive_secrets(ByteView password, const Params& params, ByteView salt, const crypto::ScryptParams& cost);
 ```
 
-1. Build the PBKDF2 input: `len(code)‖code ‖ len(idProver)‖idProver ‖ len(idVerifier)‖idVerifier`,
+1. Build the scrypt input: `len(code)‖code ‖ len(idProver)‖idProver ‖ len(idVerifier)‖idVerifier`,
    with 8-byte little-endian lengths (RFC 9383's `len()`).
-2. `PBKDF2-HMAC-SHA256(input, salt, 100 000 iterations, 80 bytes)`.
+2. `scrypt(input, salt, N = 2^17, r = 8, p = 1, 80 bytes)` through
+   `crypto::scrypt()`, which calls OpenSSL's `SCRYPT` KDF. It hands OpenSSL a
+   memory limit of exactly `128·r·(N + 2 + p)` bytes, what these parameters
+   need, so a wrong parameter fails instead of quietly allocating more.
+   `ScryptMatchesRfc7914` pins the primitive to the RFC's published vector.
 3. Split into two 40-byte halves; reduce each modulo the group order n.
    40 bytes = 320 bits, 64 bits more than n, so the reduction is almost
    perfectly uniform (RFC 9383 §3.2).
 
 Keymaker's profile:
 
-* `password` = the 8 digits, separators removed;
+* `password` = the 10 digits, separators removed;
 * `idProver` = `""` (configurators are anonymous);
 * `idVerifier` = `"Teton-3F9A2C"`;
 * `salt` = `SHA-256("TETON-PROV-v1|spake2plus-salt|3F9A2C")`.
@@ -462,6 +471,16 @@ nothing for another.
 `make_record()` computes `L = w1·P` (P is the curve's base point). The gateway
 stores `(w0, L)`. The configurator recomputes `(w0, w1)` from the label every
 session.
+
+**Why scrypt, and why it costs the gateway nothing.** Only two parties ever
+run the derivation: the factory, once per device, and the configurator, once
+per session. The gateway only uses `(w0, L)`. So the derivation can be heavy
+(128 MiB, about 0.3 s on a laptop) without slowing any gateway down, and that
+weight is exactly what someone who steals a record has to pay per guess.
+scrypt is memory-hard: every guess needs its own 128 MiB, which limits how
+many guesses a GPU can run at once, where PBKDF2 needed almost no memory.
+Argon2id would be the first choice, but OpenSSL only has it from 3.2 and
+Ubuntu 24.04 ships 3.0 (PROTOCOL §4.1).
 
 ### 5.3 The exchange, with the maths in plain terms
 
@@ -489,9 +508,11 @@ Diffie–Hellman problem. So each connection tests exactly the one guess baked
 into X.
 
 **Why the gateway's stored data is weaker than the code but not trivial.**
-Someone who steals `(w0, L)` can run 10^8 PBKDF2 derivations (×100 000
-iterations each) and compare: feasible on GPUs, but per device. That is the
-limit documented in `PROTOCOL.md` §14.
+Someone who steals `(w0, L)` can derive w0 for every possible code and compare.
+With 10^10 codes and a 128 MiB scrypt run per guess, that is roughly a month
+of one high-end GPU per device (a rough estimate; it was under an hour with
+8 digits and PBKDF2). Slower, not impossible, so the record is still treated
+as a secret. That is the limit documented in `PROTOCOL.md` §14.
 
 ### 5.4 Key schedule
 
@@ -675,11 +696,12 @@ reachability, failure reason, boot ID, uptime). It round-trips through
 
 ### 7.3 `label.hpp` / `label.cpp`
 
-`SetupCode::parse()` accepts `12345678`, `1234-5678` or `1234 5678`, collects
-the digits into a `SecureBytes`, and stores them as a `Secret`. `formatted()`
-gives `1234-5678` for display.
+`SetupCode::parse()` accepts `1234567890`, `12345-67890` or `12345 67890`,
+collects exactly `kSetupCodeDigits` (10) digits into a `SecureBytes`, and stores
+them as a `Secret`. `formatted()` gives `12345-67890` for display. An old
+8-digit code is refused with a message that shows the expected form.
 
-`Label::parse()` reads the QR text `TETON:1;ID=3F9A2C;CODE=12345678;`. The
+`Label::parse()` reads the QR text `TETON:1;ID=3F9A2C;CODE=1234567890;`. The
 `TETON:1;` prefix carries a version, and unknown fields are ignored, so a
 future label can add fields without breaking old configurators. `Label::make()`
 upper-cases and trims a typed ID.
@@ -707,15 +729,21 @@ and impossible to free while a session still uses it.
 ```cpp
 class AttemptStore {
   public:
-    virtual AttemptState load() = 0;
+    virtual Result<AttemptState> load() = 0;
     virtual Status save(const AttemptState& s) = 0;
 };
 struct AttemptState { std::uint32_t failures; std::uint64_t locked_until; std::uint64_t last_seen; };
 ```
 
-The core never writes files. Stage 3 implements a store that writes atomically
-(write a temporary file, `fsync`, rename). Tests use `MemoryAttemptStore`, or a
-store whose `save()` always fails.
+The core never writes files. Stage 3's `FileAttemptStore` (§20.3) writes
+atomically (temporary file, `fsync`, rename, `fsync` of the directory).
+
+`load()` returns a `Result` (changed in Stage 3): a missing store is a fresh
+counter, but a **damaged** one is an error, and the session treats it exactly
+like a failed `save()`: it sends nothing derived from the record and closes.
+Reading a damaged file as "zero failures" would turn corrupting the file into
+unlimited guesses. Tests use `MemoryAttemptStore`, a store whose `save()`
+always fails, and one whose `load()` always fails.
 
 ### 8.2 States
 
@@ -757,7 +785,9 @@ Every failure ends in `Closed`: there is no "error but keep going".
 ### 8.4 `on_hello`: answering M1
 
 ```cpp
-AttemptState state = store.load();
+auto loaded = store.load();
+if (!loaded) return fail(…);                         // damaged counter: fail closed, like a failed save
+AttemptState state = *loaded;
 now = std::max(now, state.last_seen);                // the clock may not go backwards
 if (now < state.locked_until) { … send locked_out + retry_after, close … }
 
@@ -861,7 +891,7 @@ The Stage 3 agent answers with:
 static std::pair<ConfiguratorSession, Bytes> start(cert::TrustAnchor anchor, const Label& label, std::uint64_t now_unix);
 ```
 
-Derives `(w0, w1)` from the label (the 100 000 PBKDF2 iterations happen here),
+Derives `(w0, w1)` from the label (the 128 MiB scrypt run happens here),
 starts a `Prover` with a random x, and returns the session plus M1.
 
 A second overload takes already-derived secrets (for batch mode, where one
@@ -929,7 +959,7 @@ if (auto* e = std::get_if<msg::InnerError>(&*inner)) {
 ```
 
 * **Plaintext errors only before the channel is open.** Until `auth_ok` the
-  device may have no keys (`busy`, `locked_out`, and `auth_failed` after a
+  device may have no keys (`version`, `locked_out`, and `auth_failed` after a
   wrong M4), so plaintext is the only way it can answer. After `auth_ok` the
   real device always encrypts, so a plaintext error must have been injected by
   someone on the radio path, for example a fake `locked_out` with
@@ -1198,10 +1228,13 @@ the spec.
 
 Test constants (`kNow`, `kCode`, `kPsk`), file loading, hex helpers, the demo
 CA as a `TrustAnchor`, and device identities. `record_for(id)` caches the
-SPAKE2+ record per device ID so the suite does not repeat 100 000 PBKDF2
-iterations for every test.
+SPAKE2+ record per device ID so the suite does not repeat a 128 MiB scrypt run
+for every test. For the vector device it reads the record from
+`handshake_v1.json` instead of deriving it (`Vectors.Spake2PlusRegistration`
+checks the two agree). Each GoogleTest case runs in its own process, so this
+saves one derivation per test.
 
-### 14.3 `test_session.cpp`: the attack tests (34)
+### 14.3 `test_session.cpp`: the attack tests (35)
 
 The `Air` helper sends each message through `chunk::split` at MTU 23 and keeps
 every chunk, so tests can both run the protocol and ask "did this ever cross
@@ -1240,9 +1273,9 @@ What is covered, grouped:
   credential rules, labels and codes, site profiles, errors never echo input,
   duplicate keys and deep nesting rejected.
 
-### 14.4 `test_spake2plus.cpp` (6)
+### 14.4 `test_spake2plus.cpp` (7)
 
-The RFC 9383 vector; random runs agree and a one-digit-different code does not;
+The RFC 9383 vector; the RFC 7914 scrypt vector; random runs agree and a one-digit-different code does not;
 the record is bound to the device ID; hostile shares (off-curve, compressed,
 all-zero, empty, `0xFF…`) are rejected on both sides; shares equal to `w0·M` /
 `w0·N` are rejected (identity check); scalars ≥ n and records with an identity
@@ -1329,6 +1362,7 @@ null dereference, format security, implicit fallthrough, `-Wcomma`,
 | `-ftrivial-auto-var-init=zero` | reading uninitialised stack memory |
 | `-D_GLIBCXX_ASSERTIONS` | out-of-bounds `operator[]` on standard containers and `std::span` (aborts) |
 | `-fcf-protection=full` (x86) / `-mbranch-protection=standard` (arm64) | control-flow hijacking (CET / PAC+BTI) |
+| `-grecord-command-line` | records the compiler flags in the debug info, so `check-hardening.sh` can prove FORTIFY even in a binary with no fortifiable call |
 | `-fno-strict-overflow`, `-fno-strict-aliasing`, `-fno-delete-null-pointer-checks` | optimisations that turn UB into silent removal of checks |
 | `-fstrict-flex-arrays=3` | treating trailing arrays as unbounded, which weakens bounds checks |
 | PIE, full RELRO (`-z relro -z now`), `-z noexecstack` | fixed addresses, writable GOT, executable stack |
@@ -1339,7 +1373,16 @@ null dereference, format security, implicit fallthrough, `-Wcomma`,
 file. Each check must be able to fail:
 
 * **FORTIFY** counts `__*_chk` imports but not the stack protector's
-  `__stack_chk_*`, which also end in `_chk`.
+  `__stack_chk_*`, which also end in `_chk`. A binary can have no call the C
+  library fortifies at all (the daemon on Ubuntu 24.04's glibc has none), so
+  without a `_chk` import the script reads the compiler flags recorded in the
+  debug info (`-grecord-command-line`) and requires `_FORTIFY_SOURCE=3` in
+  every Keymaker compile unit (18 of 18 in the daemon; 0 of 18 without
+  hardening, which fails).
+* **x86 CET**: `endbr64` landing pads must be in Keymaker's own functions;
+  the IBT / SHSTK property needs a CET-built C library, like BTI below:
+  Ubuntu 24.04's has it, Debian 13's x86 `Scrt1.o` has no property notes, so
+  there it is a warning.
 * **arm64 PAC / BTI in our code** looks for `paciasp` and `bti` only inside
   `keymaker::` functions. The distro builds the statically linked GoogleTest
   and libgcc code with them too, so a whole-binary search would pass even
@@ -1386,10 +1429,10 @@ build covers the newest (Clang 23, OpenSSL 4.1).
 ## 17. One session, step by step
 
 ```
-Technician enters label "TETON:1;ID=3F9A2C;CODE=48213907;"
+Technician enters label "TETON:1;ID=3F9A2C;CODE=4821390756;"
 ```
 
-1. **Configurator:** `ConfiguratorSession::start` → `derive_secrets` (PBKDF2) →
+1. **Configurator:** `ConfiguratorSession::start` → `derive_secrets` (scrypt) →
    `Prover::start` (random x, shareP) → `client_hello` = **M1** →
    `central_send` splits it into chunks.
 2. **Gateway:** `peripheral_recv` reassembles → `DeviceSession::handle` →
@@ -1481,6 +1524,10 @@ These are documented in `docs/PROTOCOL.md` §14 and are intentional for the demo
   process or a memory dump, which already exposes the live secret. Removing
   them would mean replacing the library's string type with a wiping allocator
   throughout; not worth it for v1.
+* **No CET enforcement for x86 builds made on Debian 13.** Its C library
+  startup files carry no IBT / SHSTK property, so the kernel does not enforce
+  CET for those binaries; Keymaker's code still has the landing pads. Ubuntu
+  24.04 x86 builds get both. (The gateway target, a Pi 5, is arm64.)
 * **No BTI enforcement for arm64 builds made on Ubuntu 24.04.** Its C library
   startup files lack the BTI property, so the kernel does not enforce BTI for
   those binaries (PAC still works). Builds on Debian 13, the gateway's OS, get
@@ -1488,3 +1535,188 @@ These are documented in `docs/PROTOCOL.md` §14 and are intentional for the demo
 * **Padding costs airtime.** It roughly doubled the bytes of a session (342
   chunks at MTU 23 instead of 179). At the recommended MTU 517 that is about
   17 chunks, so it only matters on old adapters stuck at MTU 23.
+
+---
+
+## 20. The gateway agent (Stage 3)
+
+`docs/GATEWAY.md` is the design (what the gateway does and why); this section
+explains how the code is put together. Directory `gateway/`:
+
+```
+gateway/include/keymaker/gateway/  agent.hpp, state.hpp, files.hpp   (no GLib)
+gateway/src/                       agent.cpp, files.cpp                (no GLib)
+gateway/glib/                      bluez, nm, status, regdomain, glib helpers, main.cpp
+packaging/                         systemd, sysusers, D-Bus, polkit, bluetoothd config, CPack
+tests/hw/                          demo identity installer, Python BLE test client
+```
+
+### 20.1 The same split as the core, one level up
+
+The core's sessions are sans-IO: bytes in, events out. The agent repeats that
+for the whole gateway. `gateway::Agent` takes **events** (`on_connected`,
+`on_write`, `on_disconnected`, `on_scan_result`, `on_wifi_result`,
+`on_connectivity`, `on_timer`, `reset`) and returns **actions**:
+
+```cpp
+using Action = std::variant<Notify, Disconnect, SetAdvertising, SetBluetooth, RequestScan, ApplyWifi,
+                            CancelWifi, DeleteWifi, SetCountry, Publish, Log>;
+```
+
+It never touches D-Bus, files directly (only through the `AttemptStore` and
+`StateStore` interfaces) or the clock (time comes in as `Clock{mono_ms,
+unix_s}`). That is why all of its behaviour is tested in CI without a radio
+(`tests/unit/test_gateway.cpp`): the test drives a real `ConfiguratorSession`
+through real chunking and plays BlueZ and NetworkManager itself by reading
+the actions and answering them.
+
+The daemon (`gateway/glib/main.cpp`) is the only place where the two meet:
+
+```cpp
+void run(Actions actions) {
+    for (Action& a : actions) std::visit([this](auto& act) { this->perform(act); }, a);
+    reschedule();   // one GLib timeout, armed for agent_.next_deadline_ms()
+}
+bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) override {
+    auto w = agent_.on_write(device, chunk, mtu, now());
+    run(std::move(w.actions));
+    return w.accepted;   // false -> the BlueZ adapter answers with an ATT error
+}
+```
+
+### 20.2 Inside the agent
+
+* **One session.** `std::optional<Session> session_` holds the
+  `DeviceSession`, the `Reassembler`, the MTU, the timers and the pending
+  request. `on_connected` for a second central returns only
+  `Disconnect{that central}`: no `Notify`, because a TX notification would go
+  to every subscribed client and break the session in progress
+  (PROTOCOL §2.3). `allow_pairing()` refuses it at pairing; `on_write()` from
+  it returns `accepted = false`; `info()` answers it with `"state":"busy"`.
+* **Advertising** is switched off when a session starts and back on when it
+  ends without provisioning, so other configurators do not even find a busy
+  gateway.
+* **Requests.** `scan` → `RequestScan`; `set_wifi` → `status: connecting`, then
+  `ApplyWifi` with the credentials *moved* out of the request, so the agent
+  keeps no copy of the password; `finish` → `bye`, then the session ends. A
+  second request while one is pending gets `bad_request` (PROTOCOL §7.5).
+  Enterprise and WEP get a signed `unsupported_security` straight away.
+* **Results.** NetworkManager's answer arrives as a `WifiOutcome`; the agent
+  adds `device_id`, `ssid`, `boot_id` and `uptime_s` (from `Clock::mono_ms`,
+  which is `CLOCK_BOOTTIME`) and has the session sign it. A timeout (45 s) is
+  produced by the agent itself, with `CancelWifi`, so a stuck NetworkManager
+  cannot leave the technician waiting.
+* **Provisioned only after a sent success.** `success_sent` is set only when
+  `send(reply_result(...))` returned true, and only for the *last* result: a
+  failed retry after a success clears it. `end_session()` then decides:
+
+  ```cpp
+  if (provisioned) { state_.connection_uuid = …; state_.country = …; become_provisioned(out); }
+  else if (state_.state == LifecycleState::Unprovisioned) out.emplace_back(SetAdvertising{.on = true});
+  ```
+
+  `become_provisioned` persists the state, then turns advertising and the
+  adapter off.
+* **Offline.** In `provisioned`, `on_connectivity(false)` records when the
+  connection went down; `on_timer` moves to `offline` after the retry window;
+  `on_connectivity(true)` moves back.
+* **Reset** ends any session, asks for Keymaker's connection to be deleted,
+  clears the state, keeps the attempt counter (GATEWAY.md §14 Q5) and turns
+  Bluetooth and advertising back on.
+* **Start** fails if the state file is damaged: the daemon exits instead of
+  guessing "unprovisioned" and advertising on a provisioned gateway.
+
+### 20.3 Files (`files.cpp`)
+
+* `atomic_write(path, data, mode)`: `open(path.tmp, O_CREAT|O_TRUNC|O_NOFOLLOW)`,
+  `fchmod` to the exact mode (the umask cannot widen or narrow it), write all,
+  `fsync`, `close` (its result is checked: a failed close can mean lost data),
+  `rename`, then `fsync` of the directory so the rename itself is durable.
+* `read_into<Buf>` reads into `Bytes`, or into `SecureBytes` for key material
+  (`read_secret_file`), refuses non-regular files and symlinks
+  (`O_NOFOLLOW`), and for secrets refuses files readable by group or others.
+* `FileAttemptStore` / `FileStateStore`: small versioned JSON
+  (`"v":1`). Missing file → fresh state; anything unparsable, a wrong
+  version, a missing field or an out-of-range value → an error (fail closed).
+* `load_identity(dir)`: device ID, certificate, key (wiped memory), and the
+  SPAKE2+ record from `verifier.json`, whose `w0` copy inside the JSON object
+  is wiped after decoding. The record is validated by
+  `VerifierRecord::from_bytes` (w0 < n, L on the curve).
+
+### 20.4 The adapters (`gateway/glib/`)
+
+GLib's C API is used only here, through owning pointers in `glib.hpp`
+(`ObjectPtr<T>`, `VariantPtr`, `ErrorPtr`, `CharPtr`, `NodeInfoPtr`), the same
+idea as `ossl.hpp`. Pointer/length interop is fenced in three helpers
+(`variant_bytes`, `ptr_at`, the SSID conversion) with the reason next to each.
+
+* **BlueZ (`bluez.cpp`).** Exports the GATT application (an `ObjectManager`
+  at `/com/example/keymaker`, the service, RX / TX / INFO with
+  `encrypt-write` / `encrypt-notify` / `encrypt-read`), the advertisement and
+  the `NoInputNoOutput` agent from one introspection XML, and dispatches
+  method calls to the daemon. Every call into bluetoothd is **asynchronous**:
+  during `RegisterApplication` bluetoothd calls back into our
+  `GetManagedObjects`, which would deadlock a synchronous call on the same
+  main loop. Connections are tracked from `Device1.Connected`; after every
+  disconnection the device is removed (`Adapter1.RemoveDevice`), so no pairing
+  data stays behind.
+* **NetworkManager (`nm.cpp`).** Builds "Keymaker Wi-Fi" from libnm settings
+  (the password goes from the `Secret` into a wiped, NUL-terminated buffer
+  for libnm), activates it, and maps the device's state reason to PROTOCOL's
+  result reasons. The router check is one ICMP echo through an unprivileged
+  ICMP socket on a GLib worker thread (`GTask`), so the main loop never
+  blocks. A `generation` counter makes callbacks from an earlier attempt
+  harmless. A failed attempt's connection is deleted so a wrong password is
+  not retried forever.
+* **Regulatory domain (`regdomain.cpp`).** One generic-netlink request,
+  `NL80211_CMD_REQ_SET_REG`, built with `std::bit_cast` into a byte vector (no
+  pointer arithmetic, no extra library). Needs `CAP_NET_ADMIN`, the service's
+  only capability.
+* **Status service (`status.cpp`).** `com.example.Keymaker1` on the system
+  bus. `Reset()` asks the bus for the caller's user ID and allows only root or
+  members of `keymaker-admin` (`may_reset`), whatever the D-Bus policy let
+  through. `publish()` emits `PropertiesChanged`, rewrites
+  `/run/keymaker/state.json` (mode 0640) and starts
+  `keymaker-provisioned.target` on becoming provisioned.
+* **Disconnects are delayed 500 ms** in the daemon, so the notifications
+  queued just before (`bye`, `locked_out`) reach the central first.
+* **Journal** (`glib::log`): one `FIELD=value` string per field through
+  `sd_journal_sendv` (no format strings). The daemon adds `KEYMAKER_STATE` to
+  every agent entry and `KEYMAKER_OUTCOME` to `result` entries.
+* **Losing bluetoothd or NetworkManager.** Both forget everything the agent
+  registered when they restart. The daemon watches their bus names
+  (`g_bus_watch_name_on_connection`); if one vanishes it exits with code 1
+  and systemd's `Restart=on-failure` starts it again, which re-registers
+  everything from the persisted state. Planned restarts are propagated by
+  `PartOf=` in the unit. Restarting the whole agent is simpler and safer than
+  re-registering piecemeal inside a running process.
+
+### 20.5 Packaging (`packaging/`)
+
+The service runs as `keymaker` with `CAP_NET_ADMIN` only and the systemd
+sandbox listed in GATEWAY.md §9. polkit allows that user four NetworkManager
+actions and starting one unit; the D-Bus policy lets it own its name and lets
+the `keymaker` / `keymaker-admin` groups read the status and reset. A
+`bluetooth.service` drop-in starts bluetoothd with Keymaker's own config
+(Secure Connections only, 16-byte keys) instead of editing the bluez
+package's file. `ConditionPathExists` keeps the service from starting (and
+restart-looping) before an identity is installed. CPack builds two packages
+from one tree, as two install components: `teton-gateway` (all of the above,
+plus a common demo identity that `postinst` copies into
+`/var/lib/keymaker/identity/` when none is there) and `keymaker` (architecture
+`all`: the Python test configurator as `keymaker-provision`, with the Python
+reference and the demo CA). `scripts/make-sbom.py` writes an SPDX SBOM for
+each `.deb` from the build host's package versions.
+
+### 20.6 What only the Pis can show
+
+The adapters talk to real bluetoothd and NetworkManager, so CI compiles,
+lints and links them but cannot run them. What CI *can* run is the hardware
+test client against the real agent: `tests/sim/sim_gateway.cpp` drives
+`gateway::Agent` over the simulated link with a fake NetworkManager, and the
+`Gateway.PythonConfiguratorOverSim` ctest has `tests/hw/provision.py --sim`
+provision it (wrong password, then right, signed results verified). So the
+Python client is known to agree with the agent before the Pis are involved. GATEWAY.md §12.1 is the test
+procedure; the points it must settle are: pairing with a non-bondable gateway
+(§14 Q4), SAE on a WPA2/WPA3 network through a `wpa-psk` profile, the busy
+behaviour against a second real central, and the reset.

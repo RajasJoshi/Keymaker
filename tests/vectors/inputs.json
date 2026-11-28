@@ -1,7 +1,7 @@
 {
   "_comment": "Fixed inputs for generate.py. Signatures are created once with --resign (or when missing) and then only verified. spake_x / spake_y are the fixed SPAKE2+ ephemeral scalars; record_ivs are fixed GCM IVs (in production both are random).",
   "device_id": "3F9A2C",
-  "setup_code": "48213907",
+  "setup_code": "4821390756",
   "ca_cert": "demo/pki/teton-demo-root-ca.crt",
   "device_cert": "tests/vectors/vector-device.crt",
   "device_key": "tests/vectors/vector-device.key",
@@ -44,6 +44,6 @@
     "c2d_1": "a1a2a3a4a5a6a7a8a9aaabac",
     "d2c_1": "b1b2b3b4b5b6b7b8b9babbbc"
   },
-  "device_auth_sig": "MEYCIQDODFi5Mw5TuCLbLnkVQ6ku92sd58+U1R06XIVWBg2CSQIhAKm8ZpC2p4/wPRD2J4Q9/DgsuX7aLzXlPdY0o1ZSyL/w",
-  "result_sig": "MEYCIQDoNAI40h2TdZxtVsPA8p5fpiZUksWuk+p7oJwZrfWhEwIhAO94MUN/KbVvNd5+Zx3T14ocL7n9I5zBng17ppxW/aVy"
+  "device_auth_sig": "MEUCIDyvxw9ZfeGhmH2wHbvYstbugBqewgDHXcH6i7zmL8SgAiEA18SffTMkW4eryxJcYvUXz3MBtbR1cu3VijxvMzQo7k4=",
+  "result_sig": "MEUCIQDBCcuAWcN81BfYilnPTXhCKu58qR9YcLuNcdRFTYFxpAIgZPQFeJV15SclCgUmOshM3/OXeS97HPMmT/OYLk0/68E="
 }

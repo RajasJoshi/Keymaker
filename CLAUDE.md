@@ -45,14 +45,14 @@ then the docs listed at the end of this file.
 |---|---|
 | Language / toolchain | C++23, Clang >= 19 (owner builds with Clang 23 on Arch), OpenSSL 3.x / 4.x, nlohmann_json, GoogleTest, CMake presets + Ninja |
 | Configurator | CLI for v1 (guided wizard + JSON mode, `docs/ARCHITECTURE.md` §2). A GUI may be added only after Stage 8, as a separate front end over the JSON mode. No Android |
-| Gateway | Raspberry Pi 5 (Debian 13 Trixie / Raspberry Pi OS 13) and Ubuntu 24.04; BlueZ via sdbus-c++, NetworkManager via libnm. The gateway's own application (a demo stand-in; add no real product details) integrates through the agent's status interface (D-Bus, state file, systemd target; `docs/ARCHITECTURE.md` §3), never by linking the provisioning code |
-| Packaging | `.deb` for amd64 and arm64, built by GitHub Actions, with SBOM |
-| Handshake | SPAKE2+ (RFC 9383, P256-SHA256-HKDF-HMAC-SHA256) **plus** the device certificate. FIPS 140-3 readiness was deliberately dropped |
+| Gateway | Raspberry Pi 5 (Debian 13 Trixie / Raspberry Pi OS 13) and Ubuntu 24.04; BlueZ, NetworkManager (libnm) and the agent's status service all over GDBus (GLib), one process, one main loop; agent runs as a dedicated `keymaker` user (owner's decision 2026-11-28: sdbus-c++ dropped because Ubuntu 24.04 has 1.4 and Debian 13 has 2.1, incompatible). The gateway's own application (a demo stand-in; add no real product details) integrates through the agent's status interface (D-Bus, state file, systemd target; `docs/ARCHITECTURE.md` §3), never by linking the provisioning code |
+| Packaging | `.deb` for amd64 and arm64, built by GitHub Actions, with SBOM. One package per device (owner's decision 2026-11-28): `teton-gateway` (the gateway; ships one common public demo identity for now) and `keymaker` (the provisioning device, architecture `all`). Naming: Teton = the gateway, Keymaker = the provisioning device |
+| Handshake | SPAKE2+ (RFC 9383, P256-SHA256-HKDF-HMAC-SHA256) **plus** the device certificate. Record derived with scrypt (N = 2^17, r = 8, p = 1) from a 10-digit setup code (owner's request 2026-11-28; Argon2id needs OpenSSL 3.2, Ubuntu 24.04 has 3.0). FIPS 140-3 readiness was deliberately dropped |
 | BLE link | LE Secure Connections only, Just Works, 16-byte key, no bonding, configurator uses private addresses (PROTOCOL §2.5). Never a static or label-derived passkey |
 | Records | AES-256-GCM, OpenSSL-generated IVs, plaintext padded to 256-byte blocks (PROTOCOL §5) |
 | Names | protocol label `TETON-PROV-v1`; device names `Teton-XXXXXX` (6 uppercase hex) |
 | Demo keys | `demo/pki/` is public on purpose |
-| Docs | Keep `docs/CODE_FLOW.md` (Mermaid) up to date with the code. `GATEWAY.md` arrives in Stage 3. `docs/ARCHITECTURE.md` holds the front-end and integration design |
+| Docs | Keep `docs/CODE_FLOW.md` (Mermaid) up to date with the code. `docs/GATEWAY.md` describes the gateway agent. `docs/ARCHITECTURE.md` holds the front-end and integration design |
 
 v1 is not released yet, so wire changes are listed in the pre-release note at
 the top of `docs/PROTOCOL.md` instead of bumping the version. After v1.0.0,
@@ -63,8 +63,8 @@ any change to bytes on the wire bumps the version.
 | Stage | Content | Status |
 |---|---|---|
 | 1 | Protocol spec, demo PKI, test vectors | done |
-| 2 | C++23 core (`keymaker_core`), simulated BLE link, safety tooling, CI | done; review fixes (2026-11-28) awaiting the owner's check (see "Open items") |
-| 3 | Gateway agent: BlueZ (sdbus-c++), NetworkManager (libnm), attempt-counter file, BLE link security per PROTOCOL §2.5, status interface for the gateway application (ARCHITECTURE §3), `GATEWAY.md`, first `.deb` + SBOM | **waiting for the owner's go** |
+| 2 | C++23 core (`keymaker_core`), simulated BLE link, safety tooling, CI | done (GitHub CI green on amd64 + arm64, 2026-11-28) |
+| 3 | Gateway agent: BlueZ and NetworkManager over GDBus/libnm, attempt-counter file, BLE link security per PROTOCOL §2.5, status interface for the gateway application (ARCHITECTURE §3), `docs/GATEWAY.md`, Python BLE test client on two Pi 5s, `teton-gateway` + `keymaker` `.deb` + SBOMs | **in progress**: code, packaging and CI done; awaiting the owner's check and the two-Pi hardware test (`docs/GATEWAY.md` §12.1) |
 | 4 | CLI configurator (provisioning engine, message catalogue, no-argument wizard, JSON mode; ARCHITECTURE §2), `factory personalize`, BlueZ pairing agent, private addresses | not started |
 | 5 | CLI site profiles, CSV export, `verify-receipts`, `--loop` | not started |
 | 6 | Packaging + release workflow (amd64 + arm64, SBOM); desktop launcher, systemd units, D-Bus policy | not started |
@@ -74,19 +74,12 @@ any change to bytes on the wire bumps the version.
 
 ## Open items
 
-1. **Owner to verify the Stage 2 review fixes on Arch.** The previous update
-   (record padding, link-security spec) passed the owner's full check on Arch
-   (Clang 23, OpenSSL 4.1) on 2026-11-28. The review fixes since then:
-   FORTIFY check in `check-hardening.sh` can now fail; arm64 check looks for
-   PAC/BTI in Keymaker's own code and requires the BTI ELF property only when
-   the C library supports it (Ubuntu 24.04's does not, Debian 13's does);
-   CI also runs on pushes to dev and stage* branches; errors inside records
-   specified (PROTOCOL §7.5); configurator refuses plaintext errors after
-   `auth_ok` (§8); certificates with unknown critical extensions rejected
-   (§4.4, new fixture); profile fuzz seed fixed; doc drift fixed; 4 new tests
-   (55 total). They passed the full check in an Ubuntu 24.04 container
-   matching CI (Clang 19.1.1, OpenSSL 3.0.13) and asan-ubsan locally with
-   Clang 23.
+1. **Stage 3 awaiting the owner:** (a) the full check on Arch (now builds the
+   daemon too: needs `pkgconf glib2 libnm systemd-libs dbus`); (b) the
+   two-Pi hardware test in `docs/GATEWAY.md` §12.1, which settles bonding
+   (§14 Q4), SAE through a `wpa-psk` profile, the busy behaviour and reset on
+   real BlueZ / NetworkManager. The adapters compile, lint and link in CI but
+   only the Pis can run them.
 2. Suggestions accepted for later, not started:
    * Stage 6: sign the `.deb` packages or apt repository, and publish build
      attestations next to the SBOM.
@@ -102,11 +95,11 @@ python3 tests/vectors/generate.py --check
 cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset asan-ubsan
 cmake --preset tsan       && cmake --build --preset tsan       && ctest --preset tsan
 cmake --preset release    && cmake --build --preset release    && ctest --preset release
-scripts/check-hardening.sh build/release/tests/keymaker_tests
+scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway
 cmake --preset tidy -DBUILD_TESTING=OFF && cmake --build --preset tidy
 cmake --preset fuzz && cmake --build --preset fuzz && fuzz/smoke.sh 30
 git ls-files -co --exclude-standard "*.cpp" "*.hpp" | xargs clang-format-19 --dry-run --Werror   # CI pins clang-format 19; on Arch: uvx --from clang-format==19.1.7 clang-format
-grep -c -e Wing4-Clinical -e 48213907 build/release/tests/air-capture-*.txt   # must print 0 for each file
+grep -c -e Wing4-Clinical -e 4821390756 build/release/tests/air-capture-*.txt   # must print 0 for each file
 ```
 
 ## Code conventions that matter
@@ -133,5 +126,6 @@ grep -c -e Wing4-Clinical -e 48213907 build/release/tests/air-capture-*.txt   # 
 * `docs/CODE_WALKTHROUGH.md`: how and why the code works, section by section
 * `docs/CODE_FLOW.md`: Mermaid diagrams of the code paths
 * `docs/PROVISIONING.md`: the operational flow, how credentials stay encrypted, scaling
+* `docs/GATEWAY.md`: the gateway agent design (Stage 3): BlueZ, NetworkManager, link security, files, privileges, packaging
 * `docs/ARCHITECTURE.md`: front ends (CLI wizard, JSON mode, later GUI) and integration with the gateway application
 * `tests/vectors/README.md`: the Python reference and vector workflow

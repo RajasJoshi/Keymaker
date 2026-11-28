@@ -1,4 +1,9 @@
-# Keymaker
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/keymaker-header-dark.svg">
+    <img alt="Keymaker: Secure Wi-Fi provisioning over Bluetooth LE" src="docs/assets/keymaker-header-light.svg" width="720">
+  </picture>
+</p>
 
 **Secure, offline Wi-Fi provisioning for Teton gateways over Bluetooth Low Energy.**
 Keymaker brings new gateways onto the network; Agent Smith (fleet management)
@@ -11,12 +16,12 @@ without revealing anything guessable; the gateway also proves it is genuine
 with a device certificate. Credentials travel only inside AES-256-GCM. The
 gateway then joins a real WPA2/WPA3 network and returns a signed result.
 
-## Components (planned)
+## Components
 
 | Package | Runs on | Purpose |
 |---|---|---|
-| `keymaker-gateway` | each Teton gateway (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager), systemd service, status interface for the gateway's own application |
-| `keymaker` | technician laptop or Pi | guided command-line configurator (wizard, and a JSON mode for scripts and a later GUI) |
+| `teton-gateway` | each Teton gateway (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager over GDBus / libnm), systemd service, status interface for the gateway's own application, common demo identity; `.deb` built by CI (stage 3, hardware test pending) |
+| `keymaker` | the provisioning device: technician laptop or Pi | now: `keymaker-provision`, the stage 3 test configurator (`.deb` built by CI); stage 4: guided command-line configurator (wizard, and a JSON mode for scripts and a later GUI) |
 | `keymaker-factory` | factory / demo setup | device keys + certificates, labels, site profiles |
 
 > **Work in progress.** Built in stages; this README is completed in stage 8.
@@ -25,7 +30,7 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 |---|---|---|
 | 1 | Protocol spec, demo PKI, test vectors | ✅ |
 | 2 | C++23 protocol core, simulated BLE link, safety tooling, CI | ✅ |
-| 3 | Gateway agent (BlueZ, NetworkManager), first `.deb` + SBOM | ⏳ |
+| 3 | Gateway agent (BlueZ, NetworkManager), `teton-gateway` + `keymaker` `.deb` + SBOMs | 🔧 built, awaiting the two-Pi hardware test |
 | 4 | Configurator CLI, factory personalisation | ⏳ |
 | 5 | CLI site profiles, CSV export, receipt verification, batch `--loop` | ⏳ |
 | 6 | `.deb` packaging + release workflow (amd64 + arm64, SBOM) | ⏳ |
@@ -40,12 +45,14 @@ JSON mode ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)).
 ```
 core/      keymaker_core: protocol, SPAKE2+, crypto (OpenSSL 3/4), certificates, sessions
 link/      keymaker_link: transport interface + simulated BLE link (loopback TCP)
-tests/     GoogleTest suite, reference test vectors, certificate fixtures
+gateway/   keymaker_gateway (agent core, no GLib) + keymaker-gateway daemon (glib/: BlueZ, NetworkManager, D-Bus)
+packaging/ systemd, sysusers, D-Bus policy, polkit rule, bluetoothd config, CPack (teton-gateway and keymaker .deb)
+tests/     GoogleTest suite, reference test vectors, certificate fixtures, hw/ (two-Pi BLE test tools)
 fuzz/      libFuzzer targets, seed generator, smoke runner
 cmake/     compiler warnings, hardening, sanitizers, clang-tidy
-scripts/   check-hardening.sh (verifies the hardening in a built binary)
+scripts/   check-hardening.sh (verifies the hardening in a built binary), make-sbom.py (SPDX for each .deb)
 demo/pki/  demo root CA (public on purpose)
-docs/      PROTOCOL.md, PROVISIONING.md, ARCHITECTURE.md, CODE_WALKTHROUGH.md, CODE_FLOW.md
+docs/      PROTOCOL.md, PROVISIONING.md, GATEWAY.md, ARCHITECTURE.md, CODE_WALKTHROUGH.md, CODE_FLOW.md; assets/ (logo, header, social preview)
 ```
 
 ## Toolchain
@@ -59,14 +66,16 @@ Ubuntu 24.04 (amd64 or arm64):
 
 ```bash
 sudo apt install -y clang-19 clang-tidy-19 clang-format-19 lld-19 libclang-rt-19-dev \
-    cmake ninja-build libssl-dev nlohmann-json3-dev libgtest-dev python3-cryptography
+    cmake ninja-build libssl-dev nlohmann-json3-dev libgtest-dev python3-cryptography \
+    pkgconf libglib2.0-dev libnm-dev libsystemd-dev dbus dpkg-dev
 export CXX=clang++-19
 ```
 
 Arch Linux:
 
 ```bash
-sudo pacman -S --needed clang compiler-rt lld cmake ninja openssl nlohmann-json gtest python-cryptography
+sudo pacman -S --needed clang compiler-rt lld cmake ninja openssl nlohmann-json gtest python-cryptography \
+    pkgconf glib2 libnm systemd-libs dbus
 export CXX=clang++
 ```
 
@@ -89,7 +98,7 @@ does not see yet, build with `-DKEYMAKER_WERROR=OFF` and report it.
 | Interoperability | SPAKE2+ in C++ and in the pure-Python reference both reproduce the RFC 9383 test vector; C++ output matches the Python reference vectors byte for byte |
 | Secrets | passwords and setup codes live in wiping containers (`Secret`, `SecureBytes`), never in `std::string`; error messages never echo input |
 
-## Stage 2 test gate
+## Test gate
 
 ```bash
 python3 tests/vectors/generate.py --check              # reference vectors unchanged
@@ -97,7 +106,7 @@ python3 tests/vectors/generate.py --check              # reference vectors uncha
 cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset asan-ubsan
 cmake --preset tsan       && cmake --build --preset tsan       && ctest --preset tsan
 cmake --preset release    && cmake --build --preset release    && ctest --preset release
-scripts/check-hardening.sh build/release/tests/keymaker_tests
+scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway
 
 cmake --preset tidy -DBUILD_TESTING=OFF && cmake --build --preset tidy     # zero findings
 
@@ -106,7 +115,7 @@ cmake --preset fuzz && cmake --build --preset fuzz && fuzz/smoke.sh 30     # 30 
 # clang-format 19, as pinned by CI (-co also covers files not committed yet)
 git ls-files -co --exclude-standard '*.cpp' '*.hpp' | xargs clang-format-19 --dry-run --Werror
 
-grep -c -e Wing4-Clinical -e 48213907 build/*/tests/air-capture-*.txt   # every line ends in :0
+grep -c -e Wing4-Clinical -e 4821390756 build/*/tests/air-capture-*.txt   # every line ends in :0
 ```
 
 Every step must pass. Without `clang-format-19` installed (Arch ships only the
@@ -123,6 +132,7 @@ appears in them.
 * Code flow (Mermaid): [`docs/CODE_FLOW.md`](docs/CODE_FLOW.md)
 * Code walkthrough: [`docs/CODE_WALKTHROUGH.md`](docs/CODE_WALKTHROUGH.md)
 * Provisioning end to end, encryption, scaling: [`docs/PROVISIONING.md`](docs/PROVISIONING.md)
+* Gateway agent (design, files, privileges, packaging, two-Pi test): [`docs/GATEWAY.md`](docs/GATEWAY.md)
 * Front ends and integration with the gateway application: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 * Demo keys (public on purpose): [`demo/pki/`](demo/pki/README.md)
 * Test vectors: [`tests/vectors/`](tests/vectors/README.md)

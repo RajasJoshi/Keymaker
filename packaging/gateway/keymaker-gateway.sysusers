@@ -1,0 +1,4 @@
+# systemd-sysusers: the service user and the groups of docs/GATEWAY.md §8-§9.
+u keymaker -          "Keymaker gateway agent" /var/lib/keymaker
+g keymaker-admin -
+m keymaker bluetooth

@@ -1,0 +1,5 @@
+# Reached when the gateway is provisioned (ARCHITECTURE §3.2). A service that
+# should only run once the gateway is online declares, in its [Install]
+# section:  WantedBy=keymaker-provisioned.target
+[Unit]
+Description=Gateway provisioned by Keymaker (Wi-Fi configured)

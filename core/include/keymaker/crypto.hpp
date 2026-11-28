@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -67,6 +68,19 @@ Hash transcript_hash(std::string_view ctx, std::initializer_list<ByteView> msgs)
 SecureBytes hkdf_sha256(ByteView ikm, ByteView salt, ByteView info, std::size_t length);
 /// HMAC-SHA256.
 Hash hmac_sha256(ByteView key, ByteView data);
+
+/// scrypt cost parameters (RFC 7914): N (a power of two), block size r,
+/// parallelism p. Memory needed is about 128 * r * (N + p) bytes.
+struct ScryptParams {
+    std::uint64_t n;
+    std::uint32_t r;
+    std::uint32_t p;
+};
+/// scrypt (RFC 7914), filling all of `out`. The memory limit handed to OpenSSL
+/// is exactly what these parameters need, so a mistake in them fails loudly
+/// instead of quietly allocating more. Aborts (ossl::fatal) if OpenSSL refuses
+/// the parameters or cannot allocate the memory.
+void scrypt(ByteView password, ByteView salt, const ScryptParams& params, std::span<std::uint8_t> out);
 /// Constant-time equality (different lengths compare unequal).
 [[nodiscard]] bool equal_ct(ByteView a, ByteView b) noexcept;
 

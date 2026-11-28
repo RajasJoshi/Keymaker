@@ -8,7 +8,13 @@ blocks, §5, and made BLE link encryption mandatory, §2.5. Without changing
 any bytes, it also specified the errors sent inside records, §7.5, and made
 two configurator checks explicit: plaintext errors are refused once the
 channel is open, §8, and certificates with an unrecognised critical
-extension are rejected, §4.4.)
+extension are rejected, §4.4. Stage 3 changed how a second configurator is
+refused, §2.3: the device no longer sends it a `busy` error message, because
+a notification would also reach the configurator in session. After stage 3,
+the setup code grew from 8 to 10 digits, §6 and §10, and the registration
+record is derived with scrypt instead of PBKDF2, §4.1, so that a stolen record
+is far more expensive to turn back into the code. Both change the record, the
+shares and every value derived from them, but no message format.)
 
 This document is the single source of truth. The C++23 core library
 (`core/`, `keymaker_core`), shared by the gateway agent and the command-line
@@ -26,7 +32,7 @@ standard Base64 (RFC 4648 §4) **with** padding.
 | Role | Who | Proves | With |
 |---|---|---|---|
 | **Device** | Teton gateway (BLE + Wi-Fi) | it is a genuine Teton device **and** it knows this device's setup code | P-256 key + certificate chained to the Teton CA; SPAKE2+ registration record |
-| **Configurator** | `keymaker` command-line tool | physical access to *this* device | 8-digit setup code printed on the device label (SPAKE2+) |
+| **Configurator** | `keymaker` command-line tool | physical access to *this* device | 10-digit setup code printed on the device label (SPAKE2+) |
 
 Properties:
 
@@ -62,7 +68,7 @@ Service `6e5f0001-b2c4-4d1e-9a3f-7465746f6e01`
 |---|---|---|---|
 | RX | `6e5f0002-b2c4-4d1e-9a3f-7465746f6e01` | Write (with response) | configurator → device chunks |
 | TX | `6e5f0003-b2c4-4d1e-9a3f-7465746f6e01` | Notify | device → configurator chunks |
-| INFO | `6e5f0004-b2c4-4d1e-9a3f-7465746f6e01` | Read | plaintext JSON `{"device_id":"3F9A2C","state":"unprovisioned","v":1}` |
+| INFO | `6e5f0004-b2c4-4d1e-9a3f-7465746f6e01` | Read | plaintext JSON `{"device_id":"3F9A2C","state":"unprovisioned","v":1}`; `state` is `unprovisioned`, or `busy` when read by a central other than the one in session (§2.3) |
 
 Every characteristic requires an encrypted link (§2.5). In BlueZ terms: RX has
 `encrypt-write`, TX has `encrypt-notify` (which restricts writes to its CCCD, so
@@ -71,7 +77,14 @@ on an unencrypted link is refused by the ATT server with a security error, and
 the configurator pairs first (§2.5).
 
 ### 2.3 Sessions
-* One configurator at a time. A second connection receives `error/busy` and is dropped.
+* One configurator at a time. While a session runs, the device does not
+  advertise. A second central that connects anyway is refused without
+  disturbing the session: its pairing request is rejected; if it is already
+  paired, its writes to RX fail with an ATT error and a read of INFO returns
+  `"state":"busy"`; the device then disconnects it. The device never notifies
+  anything for it, because a TX notification would also reach the
+  configurator in session. A configurator that is refused this way reports
+  that the gateway is being set up by someone else.
 * Limits: handshake complete within **30 s**, idle timeout **120 s**, total session **10 min**.
 * Configurators SHOULD request ATT MTU 517.
 
@@ -158,15 +171,32 @@ idVerifier = "Teton-" || device_id                 e.g. "Teton-3F9A2C"
 M, N       = the RFC 9383 §4 points for P-256
 ```
 
-Registration (factory, once per device), RFC 9383 §3.2 with PBKDF2:
+Registration (factory, once per device), RFC 9383 §3.2 with scrypt as the
+password hashing function:
 
 ```
 salt      = SHA-256("TETON-PROV-v1|spake2plus-salt|" || device_id)
-w0s||w1s  = PBKDF2-HMAC-SHA256(len(code)||code || len(idProver)||idProver || len(idVerifier)||idVerifier,
-                               salt, 100000 iterations, 80 bytes)      len() = u64 little-endian
+w0s||w1s  = scrypt(len(code)||code || len(idProver)||idProver || len(idVerifier)||idVerifier,
+                   salt, N = 2^17, r = 8, p = 1, 80 bytes)              len() = u64 little-endian
 w0 = w0s mod n,  w1 = w1s mod n                  (40 bytes each before reduction)
 device stores (w0, L = w1·P); the configurator recomputes (w0, w1) from the label every session
 ```
+
+scrypt is RFC 7914. These parameters need 128 MiB of memory and take about
+0.3 s on a laptop. Only the factory (once per device) and the configurator
+(once per session) run it; the gateway stores (w0, L) and never does. So the
+cost falls on the hardware that can afford it, and it is what someone who
+copies a gateway's record has to pay per guess (§14). RFC 9383 anticipates
+this: it notes that the protocol can be combined with a salted password
+hashing function to increase the cost of recovering the password from stolen
+verifier data. scrypt is such a function, and memory-hard on top.
+
+Why scrypt and not Argon2id: Argon2id is the stronger choice on paper, but
+OpenSSL only has it from 3.2, and Ubuntu 24.04 ships OpenSSL 3.0. scrypt is in
+OpenSSL 3.0 on every target. The parameters are fixed for label version
+`TETON:1`: labels already printed cannot change, so stronger parameters (or
+Argon2id) would come with a new label prefix, and a configurator would accept
+both.
 
 Online (RFC 9383 §3.3–3.4), x and y fresh random scalars in [1, n−1]:
 
@@ -279,7 +309,9 @@ D→C  first record {"t":"auth_ok"}                                  correct cod
   or plaintext {"t":"error","code":"auth_failed","attempts_left":N}  then the device disconnects
 ```
 
-* `code` = the 8 ASCII digits, separators removed ("1234-5678" → "12345678").
+* `code` = the 10 ASCII digits, separators removed ("12345-67890" →
+  "1234567890"). The factory draws it uniformly at random from a CSPRNG, so
+  every code is one of 10^10 equally likely values.
 
 Device rules:
 * confirmV lets the peer test exactly one guess, so **every M1 the device
@@ -367,12 +399,12 @@ D→C  {"t":"error","code":<code>,"msg":<text>}        "msg" is optional
 
 ## 8. Plaintext errors (before keys exist)
 
-`{"t":"error","code":<code>, …}` with `code` ∈ `version`, `busy`, `locked_out`
+`{"t":"error","code":<code>, …}` with `code` ∈ `version`, `locked_out`
 (+`retry_after`), `auth_failed` (+`attempts_left`), `protocol`. After keys
 exist, errors are sent inside records (§7.5).
 
 A configurator accepts a plaintext error only until it has received
-`auth_ok`: before M2 (`version`, `busy`, `locked_out`, `protocol`) and while
+`auth_ok`: before M2 (`version`, `locked_out`, `protocol`) and while
 waiting for `auth_ok` (`auth_failed`, because the device has no keys when M4
 is wrong). After `auth_ok`, a plaintext error is a protocol violation: anyone
 on the radio path could have injected it, so the configurator ends the
@@ -396,11 +428,12 @@ provisioning state, keeps the device identity (key, certificate, SPAKE2+ record)
 ## 10. Label QR
 
 ```
-TETON:1;ID=3F9A2C;CODE=12345678;
+TETON:1;ID=3F9A2C;CODE=1234567890;
 ```
-The configurator accepts this string in its input field (typed, pasted, or
-entered by a USB 2D barcode scanner, which behaves like a keyboard), or the ID
-and code typed separately. The code exists only on the label and in the
+For people, the code is printed as two groups of five, `12345-67890`, and it
+is accepted with or without the dash or a space. The configurator accepts the
+whole string in its input field (typed, pasted, or entered by a USB 2D barcode
+scanner, which behaves like a keyboard), or the ID and code typed separately. The code exists only on the label and in the
 technician's hands; the device holds the SPAKE2+ record derived from it.
 
 ---
@@ -435,7 +468,8 @@ File extension: `.tetonprofile` (contains the envelope text).
 |---|---|
 | Protocol label | `TETON-PROV-v1` |
 | SPAKE2+ context | `TETON-PROV-v1\|spake2plus` |
-| SPAKE2+ PBKDF2 iterations | 100 000 |
+| Setup code | 10 decimal digits |
+| SPAKE2+ scrypt cost | N = 2^17, r = 8, p = 1 (128 MiB) |
 | SPAKE2+ share / confirmation | 65 / 32 bytes |
 | Max message | 8192 bytes |
 | Record IV | 12 bytes, random from OpenSSL |
@@ -455,7 +489,7 @@ File extension: `.tetonprofile` (contains the envelope text).
 | Use | Algorithm | Reference |
 |---|---|---|
 | Key exchange + setup-code authentication | SPAKE2+ P256-SHA256-HKDF-HMAC-SHA256 | RFC 9383 |
-| SPAKE2+ registration (w0, w1) | PBKDF2-HMAC-SHA256, 100 000 iterations, per-device salt | RFC 9383 §3.2, RFC 8018 |
+| SPAKE2+ registration (w0, w1) | scrypt, N = 2^17, r = 8, p = 1, per-device salt | RFC 9383 §3.2, RFC 7914 |
 | Device authentication, signed results | ECDSA P-256 with SHA-256 | FIPS 186-5 |
 | Record keys | HKDF-SHA256 | RFC 5869 |
 | Records, site profiles | AES-256-GCM, 96-bit random IV from OpenSSL, 128-bit tag | SP 800-38D |
@@ -476,9 +510,17 @@ designed for FIPS 140-3 environments.
 * Device keys and the SPAKE2+ record are software files under `/var/lib/keymaker/`
   (mode 0600). Production would use a TPM or secure element.
 * Someone who extracts a device's record (w0, L) can impersonate that device's
-  half of SPAKE2+, and can recover its 8-digit code by brute force (10^8 tries ×
-  100 000 PBKDF2 iterations). The per-device salt prevents precomputing this for
-  many devices at once.
+  half of SPAKE2+, and can try to recover its setup code by testing guesses
+  against w0 offline. Each guess costs one scrypt run (128 MiB, §4.1), and
+  there are 10^10 codes. A rough estimate, generous to the attacker: one
+  high-end GPU manages a few thousand guesses a second at best, because each
+  guess writes and reads 256 MiB of memory, so it needs about a month for the
+  whole code space (two weeks on average). With the earlier 8 digits and
+  100 000 PBKDF2 iterations it was under an hour. The per-device salt means
+  the work is per device: nothing can be precomputed for many devices at once.
+  This raises the cost a great deal but does not make the record harmless, so
+  it stays a secret file (0600, `keymaker` user), and production would keep it
+  in a TPM or secure element.
 * Residual risk: anyone holding a device label can point that device at a network
   of their choice. Technician authorization is out of scope for v1.
 
@@ -490,9 +532,10 @@ designed for FIPS 140-3 environments.
 |---|---|---|---|
 | Passive eavesdropping | Protected, because legacy pairing is refused | Protected independently: SPAKE2+ keys, AES-256-GCM records, forward secrecy | Covered twice. A recording reveals nothing about the code or the credentials, even if the code leaks later |
 | Offline guessing of the setup code from a recording | — | Impossible: nothing on the air lets a guess be tested | Covered |
-| Online guessing of the setup code | — | One guess per connection; persistent lockout (§6) | About 8 760 guesses a year at the lock cap, out of 10^8 |
+| Online guessing of the setup code | — | One guess per connection; persistent lockout (§6) | About 8 760 guesses a year at the lock cap, out of 10^10 |
 | Man in the middle | Not protected (Just Works) | Protected: certificate, signature over TH2, SPAKE2+ confirmations, transcript-bound keys, authenticated counters | Covered. A MITM can relay and cut the connection, nothing else |
 | Fake gateway | — | Fails the certificate check, or cannot produce confirmV | Never receives credentials |
+| Stolen SPAKE2+ record (offline guessing) | — | One scrypt run (128 MiB) per guess, per-device salt, 10^10 codes (§4.1, §14) | Slowed, not prevented: roughly a GPU-month per device. The record stays a protected secret |
 | Replay, reorder, reflection, injection of records | — | Counters, direction tags and TH in the AAD; GCM tags | Rejected; session ends |
 | Injected plaintext error after authentication (a fake `locked_out`, say) | Protected against passive attackers only | Configurator refuses plaintext errors after `auth_ok` (§8) | Session ends; nothing misleading reaches the technician |
 | Message length analysis | Not protected | Record padding (§5) | Credential lengths hidden within 256-byte blocks |
