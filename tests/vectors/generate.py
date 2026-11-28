@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """Reference test-vector generator for docs/PROTOCOL.md (v1).
 
-An *independent* implementation (Python `cryptography`) of every deterministic
-step of the protocol. The Rust core must reproduce these values byte for byte.
+An *independent* implementation of every deterministic step of the protocol:
+Python `cryptography` for ECDSA / AES-GCM / PBKDF2, and the pure-Python SPAKE2+
+in spake2plus.py (checked against the RFC 9383 test vector on every run). The
+C++ core must reproduce these values byte for byte.
 
     python3 generate.py            # (re)write handshake_v1.json
     python3 generate.py --check    # fail if handshake_v1.json would change (CI)
     python3 generate.py --resign   # create new fixed signatures in inputs.json
 
-ECDSA signatures are randomized, so they are created once (--resign), stored in
-inputs.json, and only *verified* afterwards.
+ECDSA signatures are randomized, so they are created once (--resign, or when
+missing), stored in inputs.json, and only *verified* afterwards.
 
 Dev/test tool only; not shipped. Needs python3-cryptography (Ubuntu 24.04 apt
 package is fine).
@@ -20,7 +22,6 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
-import hmac
 import json
 import sys
 from pathlib import Path
@@ -33,9 +34,24 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import spake2plus as sp2  # noqa: E402  (local module, after the path tweak)
+
 ROOT = HERE.parent.parent
 LABEL = b"TETON-PROV-v1"
-CURVE = ec.SECP256R1()
+
+# SPAKE2+ profile (PROTOCOL §4)
+SPAKE_CONTEXT = LABEL + b"|spake2plus"
+SPAKE_ID_PROVER = b""  # configurators are anonymous
+SPAKE_ITERATIONS = 100_000
+
+
+def spake_id_verifier(device_id: str) -> bytes:
+    return b"Teton-" + device_id.encode()
+
+
+def spake_salt(device_id: str) -> bytes:
+    return hashlib.sha256(LABEL + b"|spake2plus-salt|" + device_id.encode()).digest()
 
 
 def b64(b: bytes) -> str:
@@ -65,13 +81,26 @@ def chunks(msg: bytes, mtu: int) -> list[bytes]:
     return out
 
 
-def seal(key: bytes, direction: bytes, counter: int, th_: bytes, pt: bytes) -> bytes:
-    nonce = direction + counter.to_bytes(8, "big")
-    return AESGCM(key).encrypt(nonce, pt, LABEL + th_)
+def record_aad(direction: bytes, counter: int, th_: bytes) -> bytes:
+    return LABEL + b"|record|" + direction + counter.to_bytes(8, "big") + th_
 
 
-def uncompressed(pub: ec.EllipticCurvePublicKey) -> bytes:
-    return pub.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+RECORD_PAD_BLOCK = 256
+
+
+def pad(m: bytes) -> bytes:
+    """pt = u16be(len(m)) || m || zeros, to the smallest multiple of 256 (PROTOCOL §5)."""
+    assert len(m) <= 0xFFFF
+    used = 2 + len(m)
+    total = -(-used // RECORD_PAD_BLOCK) * RECORD_PAD_BLOCK
+    return len(m).to_bytes(2, "big") + m + bytes(total - used)
+
+
+def seal(key: bytes, direction: bytes, counter: int, th_: bytes, iv: bytes, m: bytes) -> bytes:
+    # In production the 96-bit IV comes from OpenSSL's random generator and
+    # travels in the record; here it is fixed for reproducibility.
+    assert len(iv) == 12
+    return AESGCM(key).encrypt(iv, pad(m), record_aad(direction, counter, th_))
 
 
 def main() -> int:
@@ -92,37 +121,53 @@ def main() -> int:
                                 ec.ECDSA(dev_cert.signature_hash_algorithm))
     cert_der = dev_cert.public_bytes(serialization.Encoding.DER)
 
-    eph_c = ec.derive_private_key(int(inp["eph_c_priv"], 16), CURVE)
-    eph_d = ec.derive_private_key(int(inp["eph_d_priv"], 16), CURVE)
-    nonce_c, nonce_d = bytes.fromhex(inp["nonce_c"]), bytes.fromhex(inp["nonce_d"])
     device_id = inp["device_id"]
+    code = inp["setup_code"]
 
-    m1 = compact({"t": "hello", "v": 1, "nonce": b64(nonce_c), "epk": b64(uncompressed(eph_c.public_key()))})
-    m2 = compact({"t": "hello", "v": 1, "device_id": device_id, "nonce": b64(nonce_d),
-                  "epk": b64(uncompressed(eph_d.public_key())), "cert": b64(cert_der)})
+    # --- registration (factory): the gateway stores only (w0, L), never the code
+    sp2.self_test()
+    id_v = spake_id_verifier(device_id)
+    salt_w = spake_salt(device_id)
+    w0, w1 = sp2.derive_w(code.encode(), SPAKE_ID_PROVER, id_v, salt_w, SPAKE_ITERATIONS)
+    L = sp2.mul(w1, sp2.G)
+
+    # --- handshake
+    x, y = int(inp["spake_x"], 16), int(inp["spake_y"], 16)
+    X, Y = sp2.share_p(x, w0), sp2.share_v(y, w0)
+    m1 = compact({"t": "hello", "v": 1, "share": b64(sp2.encode(X))})
+    m2 = compact({"t": "hello", "v": 1, "device_id": device_id, "share": b64(sp2.encode(Y)), "cert": b64(cert_der)})
     th2 = th(b"device-auth", m1, m2)
-
     if args.resign or "device_auth_sig" not in inp:
         inp["device_auth_sig"] = b64(dev_key.sign(th2, ec.ECDSA(hashes.SHA256())))
     sig = base64.b64decode(inp["device_auth_sig"])
     dev_pub.verify(sig, th2, ec.ECDSA(hashes.SHA256()))  # raises if wrong
-    m3 = compact({"t": "device_auth", "sig": inp["device_auth_sig"]})
-    th_ = th(b"session", m1, m2, m3)
 
-    z = eph_c.exchange(ec.ECDH(), eph_d.public_key())
-    assert z == eph_d.exchange(ec.ECDH(), eph_c.public_key())
-    okm = HKDF(hashes.SHA256(), 96, salt=nonce_c + nonce_d, info=LABEL + b"|keys|" + th_).derive(z)
-    k_c2d, k_d2c, k_auth = okm[:32], okm[32:64], okm[64:96]
+    Zp, Vp = sp2.prover_zv(x, w0, w1, Y)
+    Zv, Vv = sp2.verifier_zv(y, w0, L, X)
+    assert (Zp, Vp) == (Zv, Vv)
+    tt = sp2.transcript(SPAKE_CONTEXT, SPAKE_ID_PROVER, id_v, X, Y, Zp, Vp, w0)
+    ks = sp2.key_schedule(tt, X, Y)
+    m3 = compact({"t": "device_auth", "sig": inp["device_auth_sig"], "confirm": b64(ks["confirm_v"])})
+    m4 = compact({"t": "confirm", "confirm": b64(ks["confirm_p"])})
+    th_ = th(b"session", m1, m2, m3, m4)
+    okm = HKDF(hashes.SHA256(), 64, salt=None, info=LABEL + b"|keys|" + th_).derive(ks["k_shared"])
+    k_c2d, k_d2c = okm[:32], okm[32:]
 
-    def proof(code: str) -> bytes:
-        return hmac.new(k_auth, LABEL + b"|setup-code|" + code.encode(), hashlib.sha256).digest()
+    # A wrong code changes w0/w1, so the confirmation values no longer match.
+    w0_bad, w1_bad = sp2.derive_w(b"00000000", SPAKE_ID_PROVER, id_v, salt_w, SPAKE_ITERATIONS)
+    X_bad = sp2.share_p(x, w0_bad)
+    Zb, Vb = sp2.verifier_zv(y, w0, L, X_bad)  # what the real gateway computes
+    ks_bad_v = sp2.key_schedule(sp2.transcript(SPAKE_CONTEXT, SPAKE_ID_PROVER, id_v, X_bad, Y, Zb, Vb, w0), X_bad, Y)
+    Zbp, Vbp = sp2.prover_zv(x, w0_bad, w1_bad, Y)  # what the wrong-code configurator computes
+    ks_bad_p = sp2.key_schedule(sp2.transcript(SPAKE_CONTEXT, SPAKE_ID_PROVER, id_v, X_bad, Y, Zbp, Vbp, w0_bad),
+                                X_bad, Y)
+    assert ks_bad_v["confirm_v"] != ks_bad_p["confirm_v"]
 
-    auth_pt = compact({"t": "auth", "proof": b64(proof(inp["setup_code"]))})
     auth_ok_pt = compact({"t": "auth_ok"})
     set_wifi_pt = compact(inp["set_wifi"])
-    rec_c1 = seal(k_c2d, b"C2D\x00", 1, th_, auth_pt)
-    rec_d1 = seal(k_d2c, b"D2C\x00", 1, th_, auth_ok_pt)
-    rec_c2 = seal(k_c2d, b"C2D\x00", 2, th_, set_wifi_pt)
+    ivs = {k: bytes.fromhex(v) for k, v in inp["record_ivs"].items()}
+    rec_d1 = seal(k_d2c, b"D2C\x00", 1, th_, ivs["d2c_1"], auth_ok_pt)
+    rec_c1 = seal(k_c2d, b"C2D\x00", 1, th_, ivs["c2d_1"], set_wifi_pt)
 
     body = compact(inp["result_body"])
     result_digest = hashlib.sha256(LABEL + b"|result|" + th_ + body).digest()
@@ -144,29 +189,44 @@ def main() -> int:
         "setup_code": inp["setup_code"],
         "ca_cert_der_b64": b64(ca_cert.public_bytes(serialization.Encoding.DER)),
         "device_cert_der_b64": b64(cert_der),
-        "eph_c_priv_hex": inp["eph_c_priv"],
-        "eph_d_priv_hex": inp["eph_d_priv"],
-        "eph_c_pub_hex": uncompressed(eph_c.public_key()).hex(),
-        "eph_d_pub_hex": uncompressed(eph_d.public_key()).hex(),
-        "nonce_c_hex": inp["nonce_c"],
-        "nonce_d_hex": inp["nonce_d"],
+        "spake_context": SPAKE_CONTEXT.decode(),
+        "spake_id_prover": SPAKE_ID_PROVER.decode(),
+        "spake_id_verifier": id_v.decode(),
+        "spake_iterations": SPAKE_ITERATIONS,
+        "spake_salt_hex": salt_w.hex(),
+        "w0_hex": w0.to_bytes(32, "big").hex(),
+        "w1_hex": w1.to_bytes(32, "big").hex(),
+        "L_hex": sp2.encode(L).hex(),
+        "x_hex": inp["spake_x"],
+        "y_hex": inp["spake_y"],
+        "share_p_hex": sp2.encode(X).hex(),
+        "share_v_hex": sp2.encode(Y).hex(),
+        "Z_hex": sp2.encode(Zp).hex(),
+        "V_hex": sp2.encode(Vp).hex(),
+        "tt_hex": tt.hex(),
+        "k_main_hex": ks["k_main"].hex(),
+        "k_confirm_p_hex": ks["k_confirm_p"].hex(),
+        "k_confirm_v_hex": ks["k_confirm_v"].hex(),
+        "confirm_p_hex": ks["confirm_p"].hex(),
+        "confirm_v_hex": ks["confirm_v"].hex(),
+        "k_shared_hex": ks["k_shared"].hex(),
+        "wrong_code_00000000_share_p_hex": sp2.encode(X_bad).hex(),
         "m1_b64": b64(m1),
         "m2_b64": b64(m2),
         "m3_b64": b64(m3),
+        "m4_b64": b64(m4),
         "th2_hex": th2.hex(),
         "th_hex": th_.hex(),
-        "z_hex": z.hex(),
         "k_c2d_hex": k_c2d.hex(),
         "k_d2c_hex": k_d2c.hex(),
-        "k_auth_hex": k_auth.hex(),
-        "proof_hex": proof(inp["setup_code"]).hex(),
-        "proof_wrong_code_00000000_hex": proof("00000000").hex(),
-        "auth_plaintext_b64": b64(auth_pt),
-        "record_c2d_1_ct_b64": b64(rec_c1),
         "auth_ok_plaintext_b64": b64(auth_ok_pt),
+        "record_d2c_1_iv_hex": ivs["d2c_1"].hex(),
         "record_d2c_1_ct_b64": b64(rec_d1),
         "set_wifi_plaintext_b64": b64(set_wifi_pt),
-        "record_c2d_2_ct_b64": b64(rec_c2),
+        "set_wifi_padded_b64": b64(pad(set_wifi_pt)),
+        "record_pad_block": RECORD_PAD_BLOCK,
+        "record_c2d_1_iv_hex": ivs["c2d_1"].hex(),
+        "record_c2d_1_ct_b64": b64(rec_c1),
         "result_body_b64": b64(body),
         "result_digest_hex": result_digest.hex(),
         "result_sig_b64": inp["result_sig"],
