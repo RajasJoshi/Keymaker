@@ -1334,8 +1334,23 @@ null dereference, format security, implicit fallthrough, `-Wcomma`,
 | PIE, full RELRO (`-z relro -z now`), `-z noexecstack` | fixed addresses, writable GOT, executable stack |
 | `_FORTIFY_SOURCE=3` (release only) | overflows in libc calls |
 
-`scripts/check-hardening.sh` reads the release binary with `readelf` and checks
-each protection really made it into the ELF file.
+`scripts/check-hardening.sh` reads the release binary with `readelf` (and
+`objdump` on arm64) and checks each protection really made it into the ELF
+file. Each check must be able to fail:
+
+* **FORTIFY** counts `__*_chk` imports but not the stack protector's
+  `__stack_chk_*`, which also end in `_chk`.
+* **arm64 PAC / BTI in our code** looks for `paciasp` and `bti` only inside
+  `keymaker::` functions. The distro builds the statically linked GoogleTest
+  and libgcc code with them too, so a whole-binary search would pass even
+  without our flags.
+* **arm64 BTI/PAC ELF property** (what makes the kernel enforce BTI) is set by
+  the linker only if every linked object has it, including the C library's
+  startup files. Debian 13's glibc has it; Ubuntu 24.04's does not, so no arm64
+  program linked on Ubuntu 24.04 can carry it. The script therefore requires
+  the property when the C library's `Scrt1.o` has it and prints a warning
+  when it does not. Forcing it with `-z force-bti` would be wrong: Ubuntu's
+  startup code has no landing pads and would fault on BTI-capable CPUs.
 
 ### 16.3 Presets
 
@@ -1466,6 +1481,10 @@ These are documented in `docs/PROTOCOL.md` §14 and are intentional for the demo
   process or a memory dump, which already exposes the live secret. Removing
   them would mean replacing the library's string type with a wiping allocator
   throughout; not worth it for v1.
+* **No BTI enforcement for arm64 builds made on Ubuntu 24.04.** Its C library
+  startup files lack the BTI property, so the kernel does not enforce BTI for
+  those binaries (PAC still works). Builds on Debian 13, the gateway's OS, get
+  both. See §16.2.
 * **Padding costs airtime.** It roughly doubled the bytes of a session (342
   chunks at MTU 23 instead of 179). At the recommended MTU 517 that is about
   17 chunks, so it only matters on old adapters stuck at MTU 23.

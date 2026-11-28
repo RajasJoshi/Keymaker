@@ -77,7 +77,10 @@ any change to bytes on the wire bumps the version.
 1. **Owner to verify the Stage 2 review fixes on Arch.** The previous update
    (record padding, link-security spec) passed the owner's full check on Arch
    (Clang 23, OpenSSL 4.1) on 2026-11-28. The review fixes since then:
-   FORTIFY check in `check-hardening.sh` can now fail; errors inside records
+   FORTIFY check in `check-hardening.sh` can now fail; arm64 check looks for
+   PAC/BTI in Keymaker's own code and requires the BTI ELF property only when
+   the C library supports it (Ubuntu 24.04's does not, Debian 13's does);
+   CI also runs on pushes to dev and stage* branches; errors inside records
    specified (PROTOCOL §7.5); configurator refuses plaintext errors after
    `auth_ok` (§8); certificates with unknown critical extensions rejected
    (§4.4, new fixture); profile fuzz seed fixed; doc drift fixed; 4 new tests
