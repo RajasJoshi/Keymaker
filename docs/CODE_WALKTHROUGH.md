@@ -1738,5 +1738,11 @@ a `wpa-psk` profile, the busy behaviour against a second real central, and
 the reset. Bonding (§14 Q4) is settled: the first Pi run showed Linux refuses
 pairing from a configurator that asks to bond while the gateway is not
 bondable, so `Bluez::set_powered` now makes the adapter bondable (no
-timeout), `remove_leftover_bonds()` deletes paired devices at startup, and
-`RemoveDevice()` still runs at every disconnection.
+timeout), `remove_devices()` deletes paired devices at startup, and
+`RemoveDevice()` still runs at every disconnection. The provisioning run
+then showed that powering off straight inside the `finish` write failed that
+write (ATT error 0x0e, so `bye` never arrived) and left the configurator's
+bond behind, because BlueZ refuses `RemoveDevice` once the adapter is off. So
+`set_powered(false)` now stops advertising at once and, 1.5 s later
+(`kPowerOffDelayMs`), unregisters the GATT application, removes every device
+and only then powers off; a reset during the delay cancels it.

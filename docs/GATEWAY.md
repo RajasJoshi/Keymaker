@@ -146,8 +146,13 @@ guarded by `last_seen` as in the core.
   for it (found in the Stage 3 hardware test). The agent disconnects a device with
   `Device1.Disconnect()` and, after every disconnection, removes it with
   `Adapter1.RemoveDevice()` so no pairing data stays behind (§4.2).
-* After `bye`, when provisioned: unregister the advertisement and the GATT
-  application, then set `Adapter1.Powered = false`.
+* After `bye`, when provisioned: unregister the advertisement at once; 1.5 s
+  later unregister the GATT application, remove every device
+  (`Adapter1.RemoveDevice()`, so no bond survives) and set
+  `Adapter1.Powered = false`. The delay lets the reply to the `finish` write
+  and the `bye` notification reach the configurator; BlueZ refuses
+  `RemoveDevice()` once the adapter is off, so removal comes first (both found
+  in the Stage 3 provisioning run).
 
 ### 4.2 Link security (PROTOCOL §2.5)
 

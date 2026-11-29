@@ -19,6 +19,11 @@ constexpr const char* kInfoPath = "/com/example/keymaker/service0/info";
 constexpr const char* kAdvPath = "/com/example/keymaker/adv0";
 constexpr const char* kAgentPath = "/com/example/keymaker/agent";
 constexpr int kCallTimeoutMs = 10'000;
+/// PROTOCOL §7.4: Bluetooth goes off this long after `bye`, not at once: the
+/// reply to the `finish` write and the `bye` notification must reach the
+/// configurator first, and it gets time to disconnect (Stage 3 hardware test:
+/// powering off inside the write handler failed the write with ATT error 0x0e).
+constexpr guint kPowerOffDelayMs = 1500;
 
 constexpr const char* kXml = R"XML(
 <node>
@@ -118,6 +123,7 @@ struct Bluez::Impl {
     std::vector<guint> registrations;
     guint signal_sub = 0;
     guint added_sub = 0;
+    guint power_off_timer = 0;
     bool want_powered = false;
     bool want_adv = false;
     bool app_registered = false;
@@ -407,11 +413,14 @@ Result<std::string> find_adapter(GDBusConnection* bus, const std::string& name) 
     return found;
 }
 
-/// Remove every device under the adapter that is paired or bonded: bonds a
-/// crash or power cut left behind mid-session (PROTOCOL §2.5). Synchronous is
-/// safe here: nothing of ours is registered with bluetoothd yet, so it cannot
-/// call back into us.
-void remove_leftover_bonds(GDBusConnection* bus, const std::string& adapter_path) {
+/// Remove devices under the adapter (PROTOCOL §2.5): at startup every paired
+/// or bonded one, bonds a crash or power cut left behind mid-session
+/// (`every` false); before powering off, every device (`every` true), because
+/// BlueZ refuses RemoveDevice once the adapter is off (Stage 3 hardware test:
+/// the configurator's bond stayed behind). Synchronous is safe: bluetoothd's
+/// replies to GetManagedObjects and RemoveDevice never wait for us (only
+/// RegisterApplication / RegisterAdvertisement do, and those are async).
+void remove_devices(GDBusConnection* bus, const std::string& adapter_path, bool every) {
     GError* raw = nullptr;
     const VariantPtr reply(g_dbus_connection_call_sync(bus, kBluez, "/", "org.freedesktop.DBus.ObjectManager",
                                                        "GetManagedObjects", nullptr, G_VARIANT_TYPE("(a{oa{sa{sv}}})"),
@@ -435,7 +444,7 @@ void remove_leftover_bonds(GDBusConnection* bus, const std::string& adapter_path
         gboolean bonded = FALSE;
         (void)g_variant_lookup(device.get(), "Paired", "b", &paired); // NOLINT(cppcoreguidelines-pro-type-vararg)
         (void)g_variant_lookup(device.get(), "Bonded", "b", &bonded); // NOLINT(cppcoreguidelines-pro-type-vararg)
-        if (paired == TRUE || bonded == TRUE) {
+        if (every || paired == TRUE || bonded == TRUE) {
             leftovers.emplace_back(path);
         }
     }
@@ -448,8 +457,26 @@ void remove_leftover_bonds(GDBusConnection* bus, const std::string& adapter_path
                                                           "RemoveDevice", params, nullptr, G_DBUS_CALL_FLAGS_NONE,
                                                           kCallTimeoutMs, nullptr, &rm_raw));
         const ErrorPtr rm_err(rm_raw);
-        log(rm_err ? "bluez_error" : "removed_leftover_bond", rm_err ? "RemoveDevice: " + message(rm_err.get()) : dev);
+        if (rm_err) {
+            log("bluez_error", "RemoveDevice: " + message(rm_err.get()));
+        } else if (!every) {
+            log("removed_leftover_bond", dev);
+        }
     }
+}
+
+/// The delayed half of Bluez::set_powered(false).
+gboolean power_off_after_delay(gpointer data) {
+    auto* self = static_cast<Bluez::Impl*>(data);
+    self->power_off_timer = 0;
+    if (self->app_registered) {
+        self->app_registered = false;
+        self->call(self->adapter_path, "org.bluez.GattManager1", "UnregisterApplication",
+                   g_variant_new("(o)", kAppPath)); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    }
+    remove_devices(self->bus, self->adapter_path, true);
+    self->set_property(self->adapter_path, "org.bluez.Adapter1", "Powered", g_variant_new_boolean(FALSE));
+    return G_SOURCE_REMOVE;
 }
 
 } // namespace
@@ -462,7 +489,7 @@ Result<std::unique_ptr<Bluez>> Bluez::create(GDBusConnection* bus, std::string d
     if (!path) {
         return fail(path.error());
     }
-    remove_leftover_bonds(bus, *path);
+    remove_devices(bus, *path, false);
     auto impl = std::make_unique<Impl>();
     impl->bus = bus;
     impl->device_id = std::move(device_id);
@@ -526,6 +553,9 @@ Bluez::~Bluez() {
     if (impl_->added_sub != 0) {
         g_dbus_connection_signal_unsubscribe(impl_->bus, impl_->added_sub);
     }
+    if (impl_->power_off_timer != 0) {
+        g_source_remove(impl_->power_off_timer);
+    }
     for (const guint id : impl_->registrations) {
         g_dbus_connection_unregister_object(impl_->bus, id);
     }
@@ -533,6 +563,10 @@ Bluez::~Bluez() {
 
 void Bluez::set_powered(bool on) {
     impl_->want_powered = on;
+    if (impl_->power_off_timer != 0) { // a reset during the delay: stay on
+        g_source_remove(impl_->power_off_timer);
+        impl_->power_off_timer = 0;
+    }
     if (on) {
         // Power on, bondable without a timeout, then register the GATT app.
         // Bondable because a configurator's BlueZ asks to bond and Linux
@@ -556,14 +590,11 @@ void Bluez::set_powered(bool on) {
                             });
         return;
     }
+    // Stop advertising now; unregister the GATT application, remove every
+    // device and power off after kPowerOffDelayMs (see there).
     impl_->want_adv = false;
     impl_->unregister_advertisement();
-    if (impl_->app_registered) {
-        impl_->app_registered = false;
-        impl_->call(impl_->adapter_path, "org.bluez.GattManager1", "UnregisterApplication",
-                    g_variant_new("(o)", kAppPath)); // NOLINT(cppcoreguidelines-pro-type-vararg)
-    }
-    impl_->set_property(impl_->adapter_path, "org.bluez.Adapter1", "Powered", g_variant_new_boolean(FALSE));
+    impl_->power_off_timer = g_timeout_add(kPowerOffDelayMs, power_off_after_delay, impl_.get());
 }
 
 void Bluez::set_advertising(bool on) {

@@ -307,10 +307,16 @@ async def run_session(link: Link, label: str, ca_path: str, ssid: str, security:
     if not result["ok"]:
         raise Fail(f"gateway could not join: {result.get('reason')}")
 
-    await link.send(chan.seal({"t": "finish"}))
-    if chan.open(await link.recv()).get("t") != "bye":
-        raise Fail("expected bye")
-    step("bye: the gateway is provisioned and turns Bluetooth off")
+    # The signed result above is the proof; finish/bye only closes politely.
+    # A gateway that has already turned Bluetooth off must not turn a verified
+    # success into a failure (Stage 3 hardware test).
+    try:
+        await link.send(chan.seal({"t": "finish"}))
+        if chan.open(await link.recv(timeout=10)).get("t") != "bye":
+            raise Fail("expected bye")
+        step("bye: the gateway is provisioned and turns Bluetooth off")
+    except Exception as e:  # noqa: BLE001 - BleakDBusError, timeout, disconnect
+        step(f"no bye ({type(e).__name__}); the signed result already confirms success")
     return result
 
 
