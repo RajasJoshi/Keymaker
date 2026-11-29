@@ -544,11 +544,11 @@ Result<std::unique_ptr<Radio>> make_bluez_radio(const std::string& adapter) {
     }
     // A private connection: its signals and our agent's calls are dispatched
     // only in the radio's own context, never in someone else's main loop.
-    GDBusConnection* bus = g_dbus_connection_new_for_address_sync(
-        address.get(),
-        static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
-                                          G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
-        nullptr, nullptr, &raw);
+    // GDBusConnectionFlags is a bit set: OR-ed values are valid though no enumerator names them.
+    // NOLINTNEXTLINE(clang-analyzer-optin.core.EnumCastOutOfRange)
+    const auto flags = static_cast<GDBusConnectionFlags>(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
+                                                         G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION);
+    GDBusConnection* bus = g_dbus_connection_new_for_address_sync(address.get(), flags, nullptr, nullptr, &raw);
     if (bus == nullptr) {
         const ErrorPtr err(raw);
         return fail(ErrorKind::Io, "system bus: " + message(err.get()));

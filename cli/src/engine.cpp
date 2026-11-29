@@ -108,10 +108,11 @@ struct Engine::Session {
             if (!chunk) {
                 return fail(ErrorKind::Io, chunk.error().message());
             }
-            if (!chunk->has_value()) {
+            const std::optional<Bytes>& got = *chunk;
+            if (!got.has_value()) {
                 return fail(ErrorKind::Io, "the gateway stopped answering");
             }
-            auto msg = rx.push(**chunk);
+            auto msg = rx.push(*got);
             if (!msg) {
                 return fail(msg.error());
             }
@@ -156,8 +157,10 @@ std::optional<Failure> Engine::open_session(const Label& label, Ui& ui, Session&
     }
     s.conn = std::move(*conn);
     s.rx.reset();
-    if (auto info = s.conn->read_info(); info && info->has_value() && info_says_busy(**info)) {
-        return failure("busy");
+    if (auto info = s.conn->read_info(); info) {
+        if (const std::optional<Bytes>& bytes = *info; bytes.has_value() && info_says_busy(*bytes)) {
+            return failure("busy");
+        }
     }
     // scrypt runs here (about 0.3 s): the setup code never leaves this process.
     auto [session, m1] = configurator::ConfiguratorSession::start(anchor_, label, now_());
@@ -274,10 +277,11 @@ Outcome Engine::run(const Job& job, Ui& ui) {
     if (!found) {
         return failed(failure("connect_failed", found.error().message()));
     }
-    if (!found->has_value()) {
+    const std::optional<int>& rssi = *found;
+    if (!rssi.has_value()) {
         return failed(failure("not_found"));
     }
-    ui.on_event(Found{.device_id = id, .rssi = **found});
+    ui.on_event(Found{.device_id = id, .rssi = *rssi});
 
     Session s;
     if (auto f = open_session(job.label, ui, s)) {
