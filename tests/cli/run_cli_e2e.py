@@ -15,8 +15,11 @@
 4. A batch (CONFIGURATOR §9.2): `--loop --json` provisions the demo gateway
    and the factory-made one in one run, a summary, and no secret on any output.
 5. Receipt audit (§9.3, §9.4): `verify-receipts` passes, then fails on an
-   edited copy; `export-csv` writes one verified row per receipt and never
-   overwrites a file.
+   edited copy and on a plain copy (duplicate); `export-csv` writes one
+   verified row per receipt (to a file and to stdout) and never overwrites a
+   file; options without a value are refused.
+6. Batch edges: an unexpected JSON answer fails the batch; a receipt that
+   cannot be saved is reported (`receipt_error`, exit 1).
 """
 import base64
 import csv
@@ -211,7 +214,8 @@ def check_loop(keymaker: str, sim: str, tmp: str, ident: pathlib.Path, factory_l
 def check_receipts(keymaker: str, tmp: str, receipts: pathlib.Path) -> None:
     common = ["--receipts", str(receipts), "--ca", str(CA_CERT)]
     ok = run([keymaker, "verify-receipts", *common])
-    if ok.returncode != 0 or ok.stdout.count("\nok ") + ok.stdout.startswith("ok ") != 2 or "All 2 receipts verified" not in ok.stdout:
+    oks = sum(1 for line in ok.stdout.splitlines() if line.startswith("ok "))
+    if ok.returncode != 0 or oks != 2 or "All 2 receipts verified" not in ok.stdout:
         raise Failed(f"verify-receipts: exit {ok.returncode}: {ok.stdout} {ok.stderr}")
 
     original = sorted(receipts.glob("3F9A2C-*.json"))[0]
@@ -245,10 +249,54 @@ def check_receipts(keymaker: str, tmp: str, receipts: pathlib.Path) -> None:
     if run([keymaker, "export-csv", *common, "--out", str(sheet)]).returncode == 0:
         raise Failed("export-csv overwrote an existing file")
     (receipts / "zz-edited.json").unlink()
-    if run([keymaker, "export-csv", *common]).returncode != 0:
-        raise Failed("export-csv to stdout failed with only verified receipts")
+    stdout_csv = run([keymaker, "export-csv", *common])
+    lines = stdout_csv.stdout.splitlines()  # text mode already turned the CRLF into LF
+    if (stdout_csv.returncode != 0 or not lines[0].startswith("device_id,received_at_utc,verified,")
+            or len([x for x in lines[1:] if x]) != 2 or any(",yes," not in x for x in lines[1:] if x)):
+        raise Failed(f"export-csv to stdout: exit {stdout_csv.returncode}, {stdout_csv.stdout!r}")
+
+    # A copy of a valid receipt under another name is the same signed result.
+    original = sorted(receipts.glob("3F9A2C-*.json"))[0]
+    (receipts / "zz-copy.json").write_text(original.read_text())
+    dup = run([keymaker, "verify-receipts", *common])
+    if dup.returncode != 1 or f"FAIL  zz-copy.json: duplicate of {original.name}" not in dup.stdout:
+        raise Failed(f"verify-receipts on a copied receipt: exit {dup.returncode}: {dup.stdout}")
+    (receipts / "zz-copy.json").unlink()
+
+    # An option without its value is refused, never replaced by the default.
+    personalize = ["factory", "personalize", "--ca-cert", str(CA_CERT), "--ca-key", "x", "--device-id", "7C21E0"]
+    for cmd in (["verify-receipts", "--receipts"], ["export-csv", "--ca"], ["--receipts"], ["--ssid"],
+                ["--country"], [*personalize, "--out"], [*personalize, "--validity-days", "abc"]):
+        if run([keymaker, *cmd]).returncode != 2:
+            raise Failed(f"keymaker {' '.join(cmd)} without a value was accepted")
     no_secrets("receipts", ok.stdout, sheet.read_text())
-    print("ok   verify-receipts passes, then fails on an edited receipt; export-csv rows verified, never overwrites")
+    print("ok   verify-receipts passes, fails on an edited and on a copied receipt; export-csv verified, never "
+          "overwrites; options without values refused")
+
+
+def check_batch_edges(keymaker: str, sim: str, tmp: str) -> None:
+    """--loop --json: an unexpected answer fails the batch; a receipt that cannot be saved is reported."""
+    gw, port = start_gateway(sim)
+    try:
+        r = run([keymaker, "--json", "--loop", "--sim", str(port), "--ca", str(CA_CERT)],
+                json.dumps({"v": 1, "answer": "labels-please"}) + "\n")
+        events = [json.loads(x) for x in r.stdout.splitlines()]
+        if r.returncode != 1 or not any(e.get("code") == "invalid_answer" for e in events):
+            raise Failed(f"--loop with an unexpected answer: exit {r.returncode}, {events}")
+
+        blocker = pathlib.Path(tmp) / "not-a-directory"
+        blocker.write_text("x")  # --receipts points at a file: the receipt cannot be saved (even as root)
+        r = run([keymaker, "--json", "--sim", str(port), "--ssid", "StMarys-Devices", "--security", "wpa2",
+                 "--ca", str(CA_CERT), "--receipts", str(blocker)],
+                "\n".join(json.dumps(x) for x in ({"v": 1, "answer": "label", "label": DEMO_LABEL},
+                                                  {"v": 1, "answer": "password", "psk": PSK})) + "\n")
+        last = json.loads(r.stdout.splitlines()[-1])
+        if r.returncode != 1 or last.get("event") != "succeeded" or not last.get("receipt_error"):
+            raise Failed(f"unsaved receipt: exit {r.returncode}, last event {last}")
+    finally:
+        if gw.poll() is None:
+            gw.kill()
+    print("ok   --loop: an unexpected answer fails the batch; an unsaved receipt is reported (exit 1)")
 
 
 def main() -> int:
@@ -263,6 +311,7 @@ def main() -> int:
             check_no_secret_arguments(keymaker)
             receipts = check_loop(keymaker, sim, tmp, ident, factory_label)
             check_receipts(keymaker, tmp, receipts)
+            check_batch_edges(keymaker, sim, tmp)
         except (Failed, subprocess.TimeoutExpired, json.JSONDecodeError, StopIteration, KeyError, IndexError) as e:
             print(f"FAILED: {e}", file=sys.stderr)
             return 1

@@ -76,3 +76,12 @@ if(TARGET keymaker AND Python3_FOUND)
                    $<TARGET_FILE:keymaker_sim_gateway>)
   set_tests_properties(Cli.EndToEnd PROPERTIES TIMEOUT 180)
 endif()
+
+# The GUI's JobDriver against the real keymaker and agent, without GTK or a
+# display (tests/gui/run_gui_driver.py, CONFIGURATOR §10.4).
+if(TARGET keymaker AND Python3_FOUND)
+  add_test(NAME Gui.Driver
+           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/gui/run_gui_driver.py $<TARGET_FILE:keymaker>
+                   $<TARGET_FILE:keymaker_sim_gateway>)
+  set_tests_properties(Gui.Driver PROPERTIES TIMEOUT 120)
+endif()

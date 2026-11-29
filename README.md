@@ -21,7 +21,7 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 | Package | Runs on | Purpose |
 |---|---|---|
 | `teton-gateway` | each Teton gateway (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager over GDBus / libnm), systemd service, status interface for the gateway's own application, common demo identity; `.deb` built by CI (stage 3, verified on two Pi 5s) |
-| `keymaker` | the provisioning device: technician laptop or Pi | `keymaker`: guided command-line configurator (wizard, JSON mode for scripts and a later GUI, `--loop` batches, `verify-receipts`, `export-csv`) and `keymaker factory personalize`; also `keymaker-provision`, the Python hardware-test client (`.deb` built by CI) |
+| `keymaker` | the provisioning device: technician laptop or Pi | `keymaker`: guided command-line configurator (wizard, JSON mode, `--loop` batches, `verify-receipts`, `export-csv`), `keymaker-gui` (GTK 4 technician GUI) and `keymaker factory personalize`; also for Arch Linux (`packaging/arch/`); also `keymaker-provision`, the Python hardware-test client (`.deb` built by CI) |
 | (factory) | factory / demo setup | `keymaker factory personalize`: per-unit key, certificate, setup code, record and label |
 
 > **Work in progress.** Built in stages; this README is completed in stage 8.
@@ -33,12 +33,12 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 | 3 | Gateway agent (BlueZ, NetworkManager), `teton-gateway` + `keymaker` `.deb` + SBOMs | ✅ (verified on two Pi 5s) |
 | 4 | Configurator CLI (wizard, JSON mode), factory personalisation, setup window and commit on finish | ✅ (verified on two Pi 5s) |
 | 5 | Batch `--loop`, receipt verification, CSV export (site profiles designed only) | ✅ (verified on two Pi 5s) |
-| 6 | `.deb` packaging + release workflow (amd64 + arm64, SBOM) | ⏳ |
+| 6 | `.deb` + Arch packaging, release workflow (SBOM, attestations), technician GUI | 🔧 built; release and GUI tests pending (`docs/RELEASE.md`) |
 | 7 | Security / failure tests, evidence | ⏳ |
 | 8 | Documentation, release | ⏳ |
 
-A GUI may follow after stage 8, as a separate front end over the configurator's
-JSON mode ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)).
+Technicians on a desktop can use `keymaker-gui`, a basic GTK 4 front end over
+the configurator's JSON mode ([`docs/CONFIGURATOR.md`](docs/CONFIGURATOR.md) §10).
 
 ## Repository layout
 
@@ -47,13 +47,14 @@ core/      keymaker_core: protocol, SPAKE2+, crypto (OpenSSL 3/4), certificates,
 link/      keymaker_link: transport interface + simulated BLE link (loopback TCP)
 gateway/   keymaker_gateway (agent core, no GLib) + keymaker-gateway daemon (glib/: BlueZ, NetworkManager, D-Bus)
 cli/       keymaker_cli (provisioning engine, message catalogue, receipts) + keymaker program (bluez/: BlueZ central)
-packaging/ systemd, sysusers, D-Bus policy, polkit rule, bluetoothd config, CPack (teton-gateway and keymaker .deb)
+gui/       keymaker-gui: GTK 4 technician GUI over `keymaker --json` (Python)
+packaging/ systemd, sysusers, D-Bus policy, polkit rule, bluetoothd config, menu entries, release notes, CPack (.deb), arch/PKGBUILD
 tests/     GoogleTest suite, reference test vectors, certificate fixtures, hw/ (two-Pi BLE test tools), cli/ (keymaker end to end)
 fuzz/      libFuzzer targets, seed generator, smoke runner
 cmake/     compiler warnings, hardening, sanitizers, clang-tidy
 scripts/   check-hardening.sh (verifies the hardening in a built binary), make-sbom.py (SPDX for each .deb)
 demo/pki/  demo root CA (public on purpose)
-docs/      PROTOCOL.md, PROVISIONING.md, GATEWAY.md, CONFIGURATOR.md, ARCHITECTURE.md, CODE_WALKTHROUGH.md, CODE_FLOW.md; assets/ (logo, header, social preview)
+docs/      PROTOCOL.md, PROVISIONING.md, GATEWAY.md, CONFIGURATOR.md, ARCHITECTURE.md, RELEASE.md, CODE_WALKTHROUGH.md, CODE_FLOW.md; assets/ (logo, header, social preview)
 ```
 
 ## Toolchain
@@ -93,7 +94,7 @@ does not see yet, build with `-DKEYMAKER_WERROR=OFF` and report it.
 | Memory errors, UB | `asan-ubsan` preset: AddressSanitizer + UndefinedBehaviorSanitizer, no recovery |
 | Data races | `tsan` preset: ThreadSanitizer (the end-to-end test runs device and configurator on two threads) |
 | Buffer safety | `-Wunsafe-buffer-usage` (Clang Safe Buffers) everywhere; raw pointer use is fenced to the OpenSSL / socket boundary |
-| Static analysis | `tidy` preset: clang-tidy (bugprone, cert, core guidelines, analyzer, …), every finding is an error |
+| Static analysis | `tidy` preset: clang-tidy (bugprone, cert, core guidelines, analyzer, …), every finding is an error; CodeQL (`security-extended`) on the C/C++ and Python code and the workflows, on every push and pull request and weekly (`.github/workflows/codeql.yml`) |
 | Hostile input | 9 libFuzzer targets (chunks, text, JSON messages, certificates, site profiles, device and configurator sessions, receipt files) |
 | Binary hardening | `release` preset: FORTIFY_SOURCE=3, stack protector, stack-clash, CET / BTI, PIE, full RELRO, zero-init; checked by `scripts/check-hardening.sh` |
 | Interoperability | SPAKE2+ in C++ and in the pure-Python reference both reproduce the RFC 9383 test vector; C++ output matches the Python reference vectors byte for byte |
@@ -136,6 +137,7 @@ appears in them.
 * Gateway agent (design, files, privileges, packaging, two-Pi test): [`docs/GATEWAY.md`](docs/GATEWAY.md)
 * Configurator (`keymaker`: engine, JSON mode, BlueZ, factory): [`docs/CONFIGURATOR.md`](docs/CONFIGURATOR.md)
 * Front ends and integration with the gateway application: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+* Releases (checking attestations, installing, desktop launcher): [`docs/RELEASE.md`](docs/RELEASE.md)
 * Demo keys (public on purpose): [`demo/pki/`](demo/pki/README.md)
 * Test vectors: [`tests/vectors/`](tests/vectors/README.md)
 

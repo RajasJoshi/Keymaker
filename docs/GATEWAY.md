@@ -500,7 +500,7 @@ same tree with CPack's DEB generator (one component each):
 | Package | Device | Architecture | Contents |
 |---|---|---|---|
 | `teton-gateway` | the Teton gateway | amd64, arm64 | the agent and everything below, plus the common demo identity |
-| `keymaker` | the provisioning device | `amd64`, `arm64` (per distribution) | `keymaker`, the C++ configurator (wizard, JSON mode, `factory personalize`; `docs/CONFIGURATOR.md`), and `keymaker-provision`, the Python hardware-test client with its own BlueZ agent, the Python reference it imports, the demo CA; depends on `bluez`, the shared libraries found by `dpkg-shlibdeps`, `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`. Architecture `all` until Stage 4, when it gained a compiled program |
+| `keymaker` | the provisioning device | `amd64`, `arm64` (per distribution); also an Arch Linux package (x86_64, `packaging/arch/PKGBUILD`) | `keymaker`, the C++ configurator (wizard, JSON mode, `--loop`, `verify-receipts`, `export-csv`, `factory personalize`; `docs/CONFIGURATOR.md`), `keymaker-gui` (GTK 4 technician GUI, CONFIGURATOR §10) with two menu entries, and `keymaker-provision`, the Python hardware-test client with its own BlueZ agent, the Python reference it imports, the demo CA; depends on `bluez`, the shared libraries found by `dpkg-shlibdeps`, `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`, recommends `python3-gi`, `gir1.2-gtk-4.0` (docs/RELEASE.md) |
 
 **Demo identity (`teton-gateway`).** The package carries one identity that is
 the same on every gateway: device ID `3F9A2C`, the public vector certificate
@@ -547,7 +547,8 @@ one label provision every gateway.
   so it records the exact versions of the linked and compiled-in libraries,
   plus the package's SHA-256; uploaded next to each `.deb` as a workflow
   artifact. The `keymaker` package's SBOM lists its runtime dependencies only
-  (nothing is compiled in). Signing and attestations stay in Stage 6 as agreed.
+  (nothing is compiled in). Release builds are attested with Sigstore build
+  provenance and listed in `SHA256SUMS` (Stage 6, `docs/RELEASE.md`).
 
 ---
 

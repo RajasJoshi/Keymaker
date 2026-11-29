@@ -58,6 +58,10 @@ Scan the gateway label, or type ID and code (3F9A2C 12345-67890):
 Other commands: `keymaker verify-receipts` (§9.3), `keymaker export-csv` (§9.4), `keymaker factory
 personalize` (§6).
 
+On a desktop, **Keymaker** in the applications menu opens the GUI (§10) and
+**Keymaker (terminal)** this wizard, both for one gateway; their **Several
+gateways (batch)** action starts batch mode (RELEASE.md §5).
+
 Exit codes: **0** the gateway is online and confirmed; **1** failed; **2**
 usage; **3** joined but not confirmed (§2.3).
 
@@ -123,7 +127,7 @@ The engine tests run both cases against the real agent (§6).
 
 `keymaker --json` speaks JSON Lines: one event per line on stdout, one answer
 per line on stdin, every line with `"v":1`. It is how scripts drive the
-configurator and the seam a GUI plugs into later.
+configurator and the seam `keymaker-gui` (§10) plugs into.
 
 ```
 → {"v":1,"event":"need_label"}
@@ -189,8 +193,14 @@ that every code has text with no unfilled placeholder.
 | `rolled_back` / `unconfirmed` | the confirmation did not arrive in time (PROTOCOL §7.4) |
 | `connect_failed`, `link_lost`, `protocol`, `version`, `cancelled` | radio and protocol trouble |
 
-**Receipts.** Every success writes `<receipts>/<ID>-<unix time>.json` (never
-overwriting one): the signed result body, the signature, the transcript hash
+**Receipts.** Every success writes `<receipts>/<ID>-<unix time>.json`
+(`…-2.json` and so on when that second already has one; never overwriting a
+file). The receipt is written to a hidden temporary file, fsynced, then given
+its name with `RENAME_NOREPLACE` and the directory fsynced, so an audit never
+sees a half-written receipt and a power cut cannot lose one already reported
+as saved. If it cannot be saved, the job still reports the gateway online,
+adds `receipt_error` in JSON mode, and exits 1: the gateway works, but the
+handover has no proof for it. It contains the signed result body, the signature, the transcript hash
 and the device certificate, base64. That is everything `verify_receipt`
 needs to check it again offline; `keymaker verify-receipts` (§9.3) does
 that for a whole directory, and `keymaker export-csv` (§9.4) turns them into a
@@ -379,8 +389,12 @@ Done: 11 online, 0 joined without confirmation, 1 failed.
 * A failed gateway does not stop the batch: the failure is shown and the next
   label is asked for. Rescanning the same label retries it.
 * Exit code of a batch: **0** every gateway online and confirmed, **1** at
-  least one failed, **3** none failed but at least one joined without
-  confirmation, **1** when no label was scanned at all.
+  least one failed or had no saved receipt, **3** none failed but at least
+  one joined without confirmation, **1** when no label was scanned at all.
+* In JSON mode the batch ends on `stop` or the end of input. Any other
+  answer to `need_label` is reported (`invalid_answer`, or the JSON error
+  event for a line that is not JSON) and ends the batch with exit 1, so a
+  confused script never looks like a clean stop.
 
 ### 9.3 Receipt audit: `verify-receipts`
 
@@ -404,6 +418,15 @@ for provisioning), sorted by name:
    certificate's key; the body parses and names the same device.
 3. The body reports a success (`ok: true`). Only successes are saved, so
    anything else means the file was made some other way.
+4. It is the first file with this signed result. A result is unique per
+   session (the signature binds the transcript hash), so a second file with
+   the same device ID and transcript hash is a copy, even under another name
+   or with an edited `received_at`, and fails as `duplicate of <file>`. A
+   handover sheet therefore counts every provisioning once.
+
+Everything printed from a receipt goes through `terminal_safe`: control
+characters become `\xNN` (`\u00NN` for UTF-8 C1 controls), so a crafted
+receipt cannot send escape sequences to the auditor's terminal.
 
 **Which time the certificate is checked at.** The receipt's `received_at`
 (the configurator's clock when the result arrived), not today. A receipt
@@ -412,7 +435,11 @@ happened then. `received_at` is not signed: someone editing it could make a
 result signed with an expired certificate look valid. That only matters if
 the gateway's key was used after expiry; since the signature also binds the
 session's transcript hash, an edited `received_at` cannot move a result into
-another session (PROTOCOL §15).
+another session (PROTOCOL §15). This cannot be closed with a signature:
+the gateway has no trusted clock to sign a time with, and the configurator
+has no key of its own (one on every technician laptop would prove little).
+The CSV column says whose clock it is (`received_at_utc`, the
+configurator's).
 
 Exit code: **0** every receipt passed, **1** any failed, or the directory
 held no receipts. `--json` prints one JSON line per receipt instead
@@ -440,12 +467,20 @@ column, so a handover sheet never presents an unverified receipt as good.
 * **Exit code:** 0 when every receipt verified, 1 when any did not (the file
   is still written, with `verified=no` rows), or the directory cannot be read.
   Writing to an existing `--out` file is refused.
-* **RFC 4180 quoting:** fields with commas, quotes or line breaks are quoted
-  and quotes doubled.
-* **Spreadsheet formula injection:** a field that starts with `=`, `+`, `-`,
-  `@`, tab or carriage return gets a leading `'`, so a spreadsheet shows it
-  as text instead of running it (OWASP "CSV injection"). An SSID is chosen by
-  whoever runs the network, so it is outside our control.
+* **Control characters** in a field are written as `\xNN` first
+  (`terminal_safe`): a handover sheet never needs them, and they could drive
+  a terminal when the CSV goes to stdout. This also means no field can start
+  with a line break that hides a formula on the next line.
+* **RFC 4180 quoting:** fields with commas or quotes are quoted and quotes
+  doubled.
+* **Spreadsheet formula injection:** a field that starts with `=`, `+`, `-`
+  or `@` gets a leading `'`, so a spreadsheet shows it as text instead of
+  running it (OWASP "CSV injection"). An SSID is chosen by whoever runs the
+  network, so it is outside our control.
+* The export is written like a receipt (temporary file, `RENAME_NOREPLACE`,
+  directory fsync), so it never replaces an existing file, even on a USB
+  stick (FAT has no hard links but supports `RENAME_NOREPLACE`; `link()` is
+  the fallback).
 * Fields of an unverified receipt come from the unverified body when it
   parses (marked `verified=no`), so the sheet still shows what the file
   claims.
@@ -456,16 +491,22 @@ column, so a handover sheet never presents an unverified receipt as good.
 |---|---|
 | `network_seen` | `ssid`, `signal` (0–100) when the job's network is in the gateway's scan |
 | `need_label` (with `--loop`) | answer `label`, or `stop` to end the batch; end of input also ends it |
-| `summary` (with `--loop`) | `online`, `unconfirmed`, `failed` |
+| `summary` (with `--loop`) | `online`, `unconfirmed`, `no_receipt`, `failed` |
+| `succeeded` | also `receipt_error` when the receipt could not be saved (exit 1) |
+| `failed` with code `invalid_answer` (with `--loop`) | an answer to `need_label` that is neither `label` nor `stop`; the batch ends with exit 1 |
+
+An option that needs a value (`--receipts`, `--ca`, `--adapter`, `--out`,
+`--sim`) is refused with exit 2 when the value is missing; it never falls
+back to the default.
 
 ### 9.6 Tests (Stage 5)
 
 | Test | What |
 |---|---|
-| `tests/unit/test_receipts.cpp` | a receipt from the engine verifies; a changed body, signature, transcript hash, certificate or device ID fails; checked at `received_at`, not now; a foreign CA fails; CSV quoting and formula neutralising; directory order and unreadable files |
+| `tests/unit/test_receipts.cpp` (12) | a receipt verifies; a changed body, signature, transcript hash, certificate or device ID fails; checked at `received_at`, not now; a foreign CA fails; CSV quoting, escaping and formula neutralising; directory order and unreadable files; same-second receipts both kept, nothing overwritten, no temporary file left; a copied receipt is a duplicate; terminal output escapes control characters |
 | `tests/unit/test_engine.cpp` | a network given in advance is reported as seen (`NetworkSeen`) |
-| `Cli.EndToEnd` | `--loop --json` provisioning two gateways in one run with a summary, `verify-receipts` passing and then failing on an edited receipt, `export-csv` rows, and no password or code on any output |
-| `fuzz_receipt` | receipt files: parse, verify, CSV row |
+| `Cli.EndToEnd` | `--loop --json` provisioning two gateways in one run with a summary, `verify-receipts` passing and then failing on an edited and a copied receipt, `export-csv` rows to a file and to stdout, options without values refused, an unexpected JSON answer failing the batch, an unsaved receipt reported, and no password or code on any output |
+| `fuzz_receipt` | receipt files: parse, verify, CSV row; before fuzzing, the reference receipt built from the vectors must verify |
 
 ### 9.7 Hardware test (two Pis)
 
@@ -490,3 +531,99 @@ CI (`debian13`, arm64), WPA3-Personal network, demo identity.
 | `export-csv` | with the edited receipt: written, `1 not verified`, exit 1; to an existing file: refused (`File exists`); only good receipts: exit 0. Opens in LibreOffice Calc with aligned columns and `verified = no` for the edited row |
 | No bond kept | `bluetoothctl devices Paired` empty on both Pis |
 
+
+## 10. The technician GUI: `keymaker-gui` (Stage 6)
+
+Owner's decision 2026-11-29: a basic GUI ships now (ARCHITECTURE §2.4). It is
+a separate program, `gui/keymaker_gui.py` (Python 3 + GTK 4 through PyGObject),
+that runs `keymaker --json` and draws its events. It holds no protocol,
+crypto or Bluetooth code: everything the gateway sees comes from the same
+`keymaker` binary as the wizard.
+
+### 10.1 What the technician sees
+
+One window, one page at a time (a `Gtk.Stack`), large text, keyboard and
+barcode-scanner friendly:
+
+| Page | Content |
+|---|---|
+| Start | **One gateway** (default) or **Several gateways (batch)**. Network (optional): SSID, security (automatic, wpa2, wpa3, wpa2/wpa3, open), country. **Gateway label**: a hidden field (a scanner types the label and presses Enter, which starts the job). Its eye icon shows what was typed, which helps against typos (§8.1 lesson). Session tally: online / failed so far |
+| Working | the steps (looking for the gateway, checking it is genuine, connecting) ticked off as events arrive; a spinner; Cancel |
+| Choose network | the networks the gateway sees, with signal and security, when no SSID was given |
+| Password | a hidden password field for the network |
+| Wi-Fi failed | the catalogue text (for example "The Wi-Fi password for … was rejected"), **Try again** or **Stop** |
+| Result | ✔ with gateway ID, network, IP and the receipt path, or ✘ with the catalogue text. One gateway: **Close** (and **Try again** after a failure). Batch: **Next gateway** goes back to Start, keeping the network settings and clearing the label, or **Done**, with the session tally. An online gateway whose receipt could not be saved (`receipt_error`) shows ⚠ with the reason, is counted separately in the tally, and is not offered Try again |
+
+Each gateway is one `keymaker --json` run in both modes; in batch mode the
+window keeps the tally between runs. `--batch` (or the menu action
+**Several gateways (batch)**) starts in batch mode.
+
+### 10.2 How it drives `keymaker`
+
+* `JobDriver` (no GTK) turns event lines into calls on a small UI interface
+  (`progress`, `ask_network`, `ask_password`, `ask_retry`, `finished`) and
+  sends the answers back as JSON lines. The GTK window implements that
+  interface; the tests implement it with a scripted fake.
+* The process is started with `Gio.Subprocess` (stdin and stdout pipes,
+  stderr merged into stdout) and read line by line asynchronously on the GTK
+  main loop: no threads. Lines that are not JSON (a `keymaker` error message)
+  are shown as text.
+* **Secrets:** the label and the password go only to `keymaker`'s stdin,
+  never into arguments, the environment or a log. The fields are cleared as
+  soon as their answer is sent. Python cannot wipe its own string copies,
+  so they live in the GUI process until they are garbage-collected; `keymaker`
+  itself keeps them in wiped memory as before. This is the GUI's one weaker
+  point compared with the CLI, and the reason it never stores anything.
+* Cancel ends the `keymaker` process; the gateway sees the link drop and
+  rolls back as usual (PROTOCOL §7.4).
+* Options: `--batch` (start in batch mode), `--sim PORT` (passed to
+  `keymaker`: simulated gateways instead of Bluetooth) and `--keymaker PATH`
+  (which binary to run). Without `--keymaker` it uses `keymaker` from `PATH`,
+  or, when that is missing, `build/release/cli/keymaker` next to the script,
+  so it runs straight from a checkout:
+
+  ```bash
+  python3 gui/keymaker_gui.py            # after cmake --build --preset release
+  ```
+
+### 10.3 Packaging and launchers
+
+* `/usr/bin/keymaker-gui` runs `/usr/share/keymaker/keymaker_gui.py` with
+  `python3 -I`.
+* The `keymaker` package **recommends** `python3-gi` and `gir1.2-gtk-4.0`
+  (installed by default with `apt install`); the CLI works without them, and
+  `keymaker-gui` says what to install if they are missing.
+* Menu entries: **Keymaker** opens the GUI for one gateway; **Keymaker
+  (terminal)** opens the wizard in a terminal for one gateway. Both have the
+  action **Several gateways (batch)** (right-click in most menus), which
+  passes `--batch` to the GUI or `--loop` to the wizard (RELEASE.md §5).
+* **Arch Linux:** the Arch package (RELEASE.md §6) depends on
+  `python-gobject` and `gtk4`, so the GUI works after `makepkg -si`. Checked
+  by building the package in an `archlinux` container, installing it, and
+  driving the installed GUI under Xvfb against the real `keymaker` and the
+  simulated gateway (one gateway with a wrong password then the right one; a
+  wrong setup code; batch).
+
+### 10.4 Tests
+
+| Test | What |
+|---|---|
+| `Gui.Driver` (`tests/gui/run_gui_driver.py`) | `JobDriver` with a scripted UI against the real `keymaker --json` and `keymaker_sim_gateway`: chooses a network, a wrong password then **Try again**, success with a receipt; then a wrong setup code ends in ✘ with the catalogue text. No GTK or display needed, so it runs in CI |
+| GTK window | by hand on a desktop (§10.5); while developing, the installed window is also driven headless (Xvfb) on Debian 13 and Arch, page by page, with screenshots |
+
+### 10.5 Hardware test (Pi B with desktop, or the Arch laptop)
+
+1. Install the `keymaker` package (`.deb` on the Pi, `makepkg -si` on Arch);
+   **Keymaker** appears in the menu.
+2. Open it (**One gateway** is selected), leave the network empty, scan or
+   type the demo label, Enter. Pick the network, type the password: ✔ with
+   the IP and receipt path, and only **Close**.
+3. `sudo keymaker-gateway reset` on Pi A. Open **Several gateways (batch)**
+   (menu action, or the switch). Same label, a wrong password → "rejected"
+   text → Try again with the right one → ✔, **Next gateway** and **Done**,
+   tally 1 online. Reset Pi A again, **Next gateway**, same label → tally
+   2 online.
+4. One gateway mode, a wrong setup code → ✘ "Wrong setup code…", **Try
+   again** and **Close**.
+5. **Keymaker (terminal)** opens the wizard for one gateway; its batch
+   action runs `--loop`.

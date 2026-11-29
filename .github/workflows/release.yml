@@ -1,0 +1,90 @@
+# Release (docs/RELEASE.md): pushing a v* tag (only the owner does that) runs
+# the whole CI gate, then attests every package, SBOM and SHA256SUMS with
+# Sigstore build provenance and creates a DRAFT GitHub Release. The owner
+# reviews the draft and publishes it; this workflow never publishes.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: tag is vX.Y.Z and matches the project version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^project(keymaker VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          pkgver=$(sed -n 's/^pkgver=\([0-9.]*\).*/\1/p' packaging/arch/PKGBUILD)
+          echo "tag $TAG, project version $version, PKGBUILD pkgver $pkgver"
+          if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::project version $version in CMakeLists.txt is not X.Y.Z"
+            exit 1
+          fi
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG must be exactly v$version (the version in CMakeLists.txt)"
+            exit 1
+          fi
+          if [ "$pkgver" != "$version" ]; then
+            echo "::error::packaging/arch/PKGBUILD pkgver $pkgver must be $version"
+            exit 1
+          fi
+
+  ci:
+    name: ci
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: attest and draft the release
+    needs: [version, ci]  # nothing is attested or drafted unless both passed
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write     # create the draft release
+      id-token: write     # Sigstore certificate for the attestations
+      attestations: write # store the attestations on GitHub
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: keymaker-packages-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          ls -l
+          debs=$(find . -maxdepth 1 -name '*.deb' | wc -l)
+          archs=$(find . -maxdepth 1 -name '*.pkg.tar.zst' | wc -l)
+          sboms=$(find . -maxdepth 1 -name '*.spdx.json' | wc -l)
+          if [ "$debs" -ne 8 ] || [ "$archs" -ne 1 ] || [ "$sboms" -ne 9 ]; then
+            echo "::error::expected 8 .deb, 1 Arch package and 9 SBOMs, found $debs, $archs and $sboms"
+            exit 1
+          fi
+          sha256sum -- *.deb *.pkg.tar.zst *.spdx.json > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/*.pkg.tar.zst
+            dist/*.spdx.json
+            dist/SHA256SUMS
+      - name: Release notes
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: sed -e "s|@TAG@|$TAG|g" -e "s|@REPO@|$REPO|g" packaging/release-notes.md > notes.md
+      # OWNER: add the "Draft release" step here (see docs/RELEASE.md §1.1).

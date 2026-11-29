@@ -44,9 +44,9 @@ then the docs listed at the end of this file.
 | Topic | Decision |
 |---|---|
 | Language / toolchain | C++23, Clang >= 19 (owner builds with Clang 23 on Arch), OpenSSL 3.x / 4.x, nlohmann_json, GoogleTest, CMake presets + Ninja |
-| Configurator | CLI for v1 (guided wizard + JSON mode, `docs/ARCHITECTURE.md` §2). A GUI may be added only after Stage 8, as a separate front end over the JSON mode. No Android |
+| Configurator | CLI (guided wizard + JSON mode, `docs/ARCHITECTURE.md` §2) plus a basic technician GUI, `keymaker-gui` (Python + GTK 4), added in Stage 6 (owner's decision 2026-11-29, replacing "GUI only after Stage 8"). The GUI is a separate front end that drives `keymaker --json`: no protocol, crypto or BLE code of its own. No Android |
 | Gateway | Raspberry Pi 5 (Debian 13 Trixie / Raspberry Pi OS 13) and Ubuntu 24.04; BlueZ, NetworkManager (libnm) and the agent's status service all over GDBus (GLib), one process, one main loop; agent runs as a dedicated `keymaker` user (owner's decision 2026-11-28: sdbus-c++ dropped because Ubuntu 24.04 has 1.4 and Debian 13 has 2.1, incompatible). The gateway's own application (a demo stand-in; add no real product details) integrates through the agent's status interface (D-Bus, state file, systemd target; `docs/ARCHITECTURE.md` §3), never by linking the provisioning code |
-| Packaging | `.deb` for amd64 and arm64, built by GitHub Actions, with SBOM. One package per device (owner's decision 2026-11-28): `teton-gateway` (the gateway; ships one common public demo identity for now) and `keymaker` (the provisioning device). `keymaker` was architecture `all` while it held only the Python client; with the C++ CLI (Stage 4) it is built per distribution and architecture like `teton-gateway` (**awaiting the owner's confirmation**). Naming: Teton = the gateway, Keymaker = the provisioning device |
+| Packaging | `.deb` for amd64 and arm64, built by GitHub Actions, with SBOM. One package per device (owner's decision 2026-11-28): `teton-gateway` (the gateway; ships one common public demo identity for now) and `keymaker` (the provisioning device). Both are built per distribution and architecture (Ubuntu 24.04, Debian 13; amd64, arm64), `keymaker` too since it holds the C++ CLI (owner's decision 2026-11-29); `keymaker` also keeps the Python test client `keymaker-provision`, and ships `keymaker-gui`. `keymaker` is also packaged for Arch Linux (`packaging/arch/PKGBUILD`, x86_64 in CI; owner's decision 2026-11-29); `teton-gateway` stays Debian/Ubuntu. Releases: a `vX.Y.Z` tag (exactly the CMake project version; no release candidates, owner's decision 2026-11-29) drafts a GitHub Release with Sigstore build-provenance attestations and `SHA256SUMS`, no signing key; the owner publishes (owner's decision 2026-11-29, `docs/RELEASE.md`). Naming: Teton = the gateway, Keymaker = the provisioning device |
 | Handshake | SPAKE2+ (RFC 9383, P256-SHA256-HKDF-HMAC-SHA256) **plus** the device certificate. Record derived with scrypt (N = 2^17, r = 8, p = 1) from a 10-digit setup code (owner's request 2026-11-28; Argon2id needs OpenSSL 3.2, Ubuntu 24.04 has 3.0). FIPS 140-3 readiness was deliberately dropped |
 | BLE link | LE Secure Connections, Just Works, 16-byte key; gateway bluetoothd `SecureConnections = on`, not `only`, because SC-only mode admits only authenticated pairing (owner's decision 2026-11-29, option A; the gateway cannot refuse legacy pairing, PROTOCOL §15), no bond kept (gateway bondable while unprovisioned because Linux refuses bonding requests otherwise; it deletes every bond at disconnection and startup: Q4, settled by the Pi test 2026-11-29), configurator uses private addresses (PROTOCOL §2.5). Never a static or label-derived passkey |
 | Records | AES-256-GCM, OpenSSL-generated IVs, plaintext padded to 256-byte blocks (PROTOCOL §5) |
@@ -67,22 +67,18 @@ any change to bytes on the wire bumps the version.
 | 3 | Gateway agent: BlueZ and NetworkManager over GDBus/libnm, attempt-counter file, BLE link security per PROTOCOL §2.5, status interface for the gateway application (ARCHITECTURE §3), `docs/GATEWAY.md`, Python BLE test client on two Pi 5s, `teton-gateway` + `keymaker` `.deb` + SBOMs | done (two-Pi hardware test 2026-11-29, `docs/GATEWAY.md` §14.1); follow-ups: reset-twice-then-reboot recheck, Arch full check |
 | 4 | CLI configurator (provisioning engine, message catalogue, no-argument wizard, JSON mode; ARCHITECTURE §2), `factory personalize`, BlueZ pairing agent, private addresses; Matter-inspired: setup window and commit on `finish` with rollback, `get_result` (owner's decisions 2026-11-29) | done (two-Pi hardware test 2026-11-29, `docs/CONFIGURATOR.md` §8.1) |
 | 5 | CSV export, `verify-receipts`, `--loop` (`docs/CONFIGURATOR.md` §9). CLI site profiles: designed only, kept out of the code to keep the demo simple (owner's decision 2026-11-29, CONFIGURATOR §9.1) | done (two-Pi hardware test 2026-11-29, `docs/CONFIGURATOR.md` §9.7.1) |
-| 6 | Packaging + release workflow (amd64 + arm64, SBOM); desktop launcher, systemd units, D-Bus policy | not started |
+| 6 | Packaging + release workflow (amd64 + arm64, SBOM, attestations); Arch package for `keymaker`; technician GUI `keymaker-gui` and menu entries; systemd units, D-Bus policy (from Stage 3) (`docs/RELEASE.md`, `docs/CONFIGURATOR.md` §10) | built; the owner adds the draft-release step (RELEASE.md §1.1), then a test tag, the GUI on the Pi desktop and the laptop |
 | 7 | Security / failure tests, evidence (including a `btmon` trace of link encryption, and no secrets in JSON mode / D-Bus / state file / journal) | not started |
 | 8 | Docs, `v1.0.0` | not started |
-| after 8 | Possible GUI over the JSON mode (owner's decision, 2026-11-28) | not planned in detail |
+| after 8 | A fuller GUI (receipts, site profiles) over the JSON mode | not planned in detail |
 
 ## Open items
 
 1. **Follow-ups for the owner:** (a) the full check on Arch (needs
-   `pkgconf glib2 libnm systemd-libs dbus`); (b) confirm that `keymaker` is
-   now built per architecture instead of `all` (binding decision, Packaging).
-   Optional: a second central (phone) during a session; a WPA2/WPA3
+   `pkgconf glib2 libnm systemd-libs dbus`). Optional: a second central (phone) during a session; a WPA2/WPA3
    transition network; echo the parsed device ID after the label is typed
    (CONFIGURATOR.md §8.1).
 2. Suggestions accepted for later, not started:
-   * Stage 6: sign the `.deb` packages or apt repository, and publish build
-     attestations next to the SBOM.
    * Stage 8: add `SECURITY.md` with a disclosure route.
 3. Policy question for the owner before production: whether the factory keeps
    a copy of setup codes (convenient for lost labels, but a database worth
@@ -128,5 +124,6 @@ grep -c -e Wing4-Clinical -e 4821390756 build/release/tests/air-capture-*.txt   
 * `docs/PROVISIONING.md`: the operational flow, how credentials stay encrypted, scaling
 * `docs/GATEWAY.md`: the gateway agent design (Stage 3): BlueZ, NetworkManager, link security, files, privileges, packaging
 * `docs/CONFIGURATOR.md`: the `keymaker` configurator (Stage 4): engine, message catalogue, JSON mode, BlueZ radio, factory personalize
+* `docs/RELEASE.md`: release workflow, attestations, checking and installing packages, the desktop launcher
 * `docs/ARCHITECTURE.md`: front ends (CLI wizard, JSON mode, later GUI) and integration with the gateway application
 * `tests/vectors/README.md`: the Python reference and vector workflow

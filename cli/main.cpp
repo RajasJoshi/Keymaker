@@ -22,6 +22,8 @@
 #include "bluez/bluez_radio.hpp"
 #endif
 
+#include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <cstdio>
@@ -380,27 +382,49 @@ void report_error(bool json, std::string_view code, const std::string& text) {
     }
 }
 
+/// What the technician (or the script) gave when asked for a label.
+struct LabelInput {
+    std::optional<Label> label; // nullopt: stop
+    bool invalid = false;       // JSON mode: an answer that is neither a label nor `stop`
+    bool reported = false;      // a failure event was already shown
+};
+
 /// The next label, scanned or typed (never an argument: it holds the setup
-/// code). nullopt stops: end of input, Enter or `stop` with --loop.
-/// `reported` is set when a failure event was already shown.
-std::optional<Label> next_label(const Options& o, bool first, bool& reported) {
+/// code). No label means stop: end of input, Enter, or `stop` with --loop.
+LabelInput next_label(const Options& o, bool first) {
+    LabelInput in;
     if (o.json) {
         for (;;) {
             emit(Json{{"event", "need_label"}});
-            auto a = read_answer();
-            std::optional<Secret> text =
-                a && a->value("answer", "") == "label" ? take_secret(*a, "label") : std::nullopt;
+            auto a = read_answer(); // nullopt: end of input, or a line that is not JSON (already reported)
+            const std::string kind = a ? a->value("answer", "") : std::string();
+            if (kind == "stop") {
+                return in;
+            }
+            if (!a) {
+                // End of input stops; a line that is not JSON (read_answer reported it) is invalid.
+                in.invalid = o.loop && std::cin.good();
+                in.reported = in.invalid;
+                return in;
+            }
+            std::optional<Secret> text = kind == "label" ? take_secret(*a, "label") : std::nullopt;
             if (!text) {
-                return std::nullopt;
+                if (o.loop) {
+                    emit(
+                        Json{{"event", "failed"}, {"code", "invalid_answer"}, {"message", "expected a label or stop"}});
+                    in.invalid = in.reported = true;
+                }
+                return in;
             }
             auto l = parse_label_input(text->view());
             if (l) {
-                return std::move(*l);
+                in.label = std::move(*l);
+                return in;
             }
             emit(Json{{"event", "failed"}, {"code", "invalid_label"}, {"message", l.error().message()}});
-            reported = true;
+            in.reported = true;
             if (!o.loop) {
-                return std::nullopt;
+                return in;
             }
         }
     }
@@ -409,18 +433,38 @@ std::optional<Label> next_label(const Options& o, bool first, bool& reported) {
                   : "Scan the next label, or press Enter to stop:  ");
         auto line = read_secret_line();
         if (!line || line->view().empty()) {
-            return std::nullopt;
+            return in;
         }
         auto l = parse_label_input(line->view());
         if (l) {
-            return std::move(*l);
+            in.label = std::move(*l);
+            return in;
         }
         out("  " + l.error().message() + "\n");
     }
 }
 
-/// Show one job's outcome and save its receipt; returns the job's exit code.
-int report_outcome(const Options& o, const Outcome& result, const std::string& id) {
+/// How one job ended, from the batch's point of view.
+enum class JobResult : std::uint8_t {
+    Online,      // confirmed, receipt saved
+    Unconfirmed, // joined, confirmation lost, receipt saved
+    NoReceipt,   // joined, but the receipt could not be saved: the handover is incomplete
+    Failed,
+};
+
+int exit_code(JobResult r) {
+    switch (r) {
+    case JobResult::Online:
+        return kExitOk;
+    case JobResult::Unconfirmed:
+        return kExitUnconfirmed;
+    default:
+        return kExitFailed;
+    }
+}
+
+/// Show one job's outcome and save its receipt.
+JobResult report_outcome(const Options& o, const Outcome& result, const std::string& id) {
     if (!result.ok || !result.receipt) {
         const Failure f = result.failure.value_or(Failure{.code = "protocol",
                                                           .attempts_left = std::nullopt,
@@ -435,7 +479,7 @@ int report_outcome(const Options& o, const Outcome& result, const std::string& i
         } else {
             out("\n✘ " + message(f, id) + "\n");
         }
-        return kExitFailed;
+        return JobResult::Failed;
     }
     const auto& body = result.receipt->body;
     auto saved = save_receipt(o.receipts, *result.receipt, unix_now());
@@ -446,6 +490,9 @@ int report_outcome(const Options& o, const Outcome& result, const std::string& i
                {"ip", body.ip.value_or("")},
                {"confirmed", result.confirmed}};
         j["receipt"] = saved ? saved->string() : std::string();
+        if (!saved) {
+            j["receipt_error"] = saved.error().message();
+        }
         emit(std::move(j));
     } else {
         if (result.confirmed) {
@@ -455,9 +502,13 @@ int report_outcome(const Options& o, const Outcome& result, const std::string& i
                 "). Its confirmation was lost, but it stopped advertising, so it most likely finished setup.\n");
         }
         out(saved ? "  Receipt saved: " + saved->string() + "\n"
-                  : "  Could not save the receipt: " + saved.error().message() + "\n");
+                  : "  ✘ Could not save the receipt: " + saved.error().message() +
+                        "\n    The gateway is online, but there is no receipt to prove it.\n");
     }
-    return result.confirmed ? kExitOk : kExitUnconfirmed;
+    if (!saved) {
+        return JobResult::NoReceipt;
+    }
+    return result.confirmed ? JobResult::Online : JobResult::Unconfirmed;
 }
 
 /// The job for one label, with the network given by the options (if any).
@@ -484,45 +535,59 @@ int run_jobs(const Options& o) {
 
     int online = 0;
     int unconfirmed = 0;
+    int no_receipt = 0;
     int failed = 0;
+    bool invalid_input = false;
     for (bool first = true;; first = false) {
-        bool reported = false;
-        auto label = next_label(o, first, reported);
-        if (!label) {
+        LabelInput in = next_label(o, first);
+        if (!in.label) {
             if (o.loop) {
+                invalid_input = in.invalid; // a bad answer ends the batch as a failure, not as "stop"
                 break;
             }
-            if (o.json && !reported) {
+            if (o.json && !in.reported) {
                 emit(Json{{"event", "failed"}, {"code", "cancelled"}, {"message", "Cancelled."}});
             }
             return kExitFailed;
         }
-        const Job job = make_job(o, std::move(*label));
+        const Job job = make_job(o, std::move(*in.label));
         const std::string id = job.label.device_id;
         WizardUi wizard;
         JsonUi json_ui;
         wizard.device_id = id;
         json_ui.device_id = id;
         Ui& ui = o.json ? static_cast<Ui&>(json_ui) : static_cast<Ui&>(wizard);
-        const int code = report_outcome(o, engine.run(job, ui), id);
+        const JobResult r = report_outcome(o, engine.run(job, ui), id);
         if (!o.loop) {
-            return code;
+            return exit_code(r);
         }
-        if (code == kExitOk) {
+        switch (r) {
+        case JobResult::Online:
             ++online;
-        } else if (code == kExitUnconfirmed) {
+            break;
+        case JobResult::Unconfirmed:
             ++unconfirmed;
-        } else {
+            break;
+        case JobResult::NoReceipt:
+            ++no_receipt;
+            break;
+        case JobResult::Failed:
             ++failed;
+            break;
         }
     }
     if (o.json) {
-        emit(Json{{"event", "summary"}, {"online", online}, {"unconfirmed", unconfirmed}, {"failed", failed}});
+        emit(Json{{"event", "summary"},
+                  {"online", online},
+                  {"unconfirmed", unconfirmed},
+                  {"no_receipt", no_receipt},
+                  {"failed", failed}});
     } else {
         out("Done: " + std::to_string(online) + " online, " + std::to_string(unconfirmed) +
-            " joined without confirmation, " + std::to_string(failed) + " failed.\n");
+            " joined without confirmation, " + std::to_string(failed) + " failed" +
+            (no_receipt > 0 ? ", " + std::to_string(no_receipt) + " online without a saved receipt" : "") + ".\n");
     }
-    if (failed > 0 || online + unconfirmed == 0) {
+    if (invalid_input || failed > 0 || no_receipt > 0 || online + unconfirmed == 0) {
         return kExitFailed;
     }
     return unconfirmed > 0 ? kExitUnconfirmed : kExitOk;
@@ -545,10 +610,13 @@ std::optional<ReceiptOptions> parse_receipt_options(std::span<char*> args, bool 
         const auto value = [&] -> std::optional<std::string> {
             return i + 1 < args.size() ? std::optional<std::string>(args[++i]) : std::nullopt;
         };
-        if (a == "--receipts") {
-            r.receipts = value().value_or(r.receipts.string());
-        } else if (a == "--ca") {
-            r.ca = value().value_or(r.ca.string());
+        if (a == "--receipts" || a == "--ca") {
+            auto v = value();
+            if (!v) {
+                err("keymaker: " + std::string(a) + " needs a value\n");
+                return std::nullopt;
+            }
+            (a == "--ca" ? r.ca : r.receipts) = *v;
         } else if (a == "--json" && allow_json) {
             r.json = true;
         } else if (a == "--out" && allow_out) {
@@ -600,16 +668,18 @@ int verify_receipts(std::span<char*> args) {
             }
             emit(std::move(j));
         } else if (c.verified) {
-            out("ok    Teton-" + b.device_id + "  " + b.ssid + "  " + b.ip.value_or("?") + "  " +
-                iso8601_utc(c.received_at) + "  " + c.file + "\n");
+            // Receipts may come from anywhere: nothing from them reaches the terminal unescaped.
+            out("ok    Teton-" + terminal_safe(b.device_id) + "  " + terminal_safe(b.ssid) + "  " +
+                terminal_safe(b.ip.value_or("?")) + "  " + iso8601_utc(c.received_at) + "  " + terminal_safe(c.file) +
+                "\n");
         } else {
-            out("FAIL  " + c.file + ": " + c.problem + "\n");
+            out("FAIL  " + terminal_safe(c.file) + ": " + terminal_safe(c.problem) + "\n");
         }
     }
     if (r->json) {
         emit(Json{{"event", "summary"}, {"checked", checks->size()}, {"failed", bad}});
     } else if (checks->empty()) {
-        out("No receipts in " + r->receipts.string() + ".\n");
+        out("No receipts in " + terminal_safe(r->receipts.string()) + ".\n");
     } else if (bad == 0) {
         out("All " + std::to_string(checks->size()) + " receipts verified.\n");
     } else {
@@ -704,10 +774,20 @@ int factory_personalize(std::span<char*> args) {
         } else if (a == "--counter") {
             counter = value();
         } else if (a == "--out") {
-            out_dir = value().value_or(".");
+            auto v = value();
+            if (!v) {
+                err("keymaker factory personalize: --out needs a directory\n");
+                return kExitUsage;
+            }
+            out_dir = *v;
         } else if (a == "--validity-days") {
             const auto v = value().value_or("");
-            (void)std::from_chars(v.data(), std::to_address(v.cend()), days);
+            const char* last = std::to_address(v.cend());
+            const auto [end, ec] = std::from_chars(v.data(), last, days);
+            if (ec != std::errc{} || end != last || days == 0 || days > 36500) {
+                err("keymaker factory personalize: --validity-days needs a number of days, 1 to 36500\n");
+                return kExitUsage;
+            }
         } else {
             err("keymaker factory personalize: unknown option " + std::string(a) + "\n");
             return kExitUsage;
@@ -804,6 +884,24 @@ std::optional<int> run_subcommand(std::span<char*> args) {
     return std::nullopt;
 }
 
+/// Options that take a plain text value; a missing value is a usage error,
+/// never the default (see main_impl).
+constexpr std::array<std::string_view, 5> kTextOptions{"--ssid", "--country", "--receipts", "--ca", "--adapter"};
+
+void set_text_option(Options& o, std::string_view name, std::string value) {
+    if (name == "--ssid") {
+        o.ssid = std::move(value);
+    } else if (name == "--country") {
+        o.country = std::move(value);
+    } else if (name == "--receipts") {
+        o.receipts = value;
+    } else if (name == "--ca") {
+        o.ca = value;
+    } else {
+        o.adapter = std::move(value);
+    }
+}
+
 int main_impl(std::span<char*> args) {
     if (auto sub = run_subcommand(args)) {
         return *sub;
@@ -818,8 +916,13 @@ int main_impl(std::span<char*> args) {
             o.json = true;
         } else if (a == "--loop") {
             o.loop = true;
-        } else if (a == "--ssid") {
-            o.ssid = value();
+        } else if (std::ranges::find(kTextOptions, a) != kTextOptions.end()) {
+            auto v = value();
+            if (!v) {
+                err("keymaker: " + std::string(a) + " needs a value\n" + std::string(kUsage));
+                return kExitUsage;
+            }
+            set_text_option(o, a, std::move(*v));
         } else if (a == "--security") {
             const auto v = value();
             o.security = v ? security_from_string(*v) : std::nullopt;
@@ -827,16 +930,8 @@ int main_impl(std::span<char*> args) {
                 err("keymaker: --security must be wpa2, wpa3, wpa2/wpa3 or open\n");
                 return kExitUsage;
             }
-        } else if (a == "--country") {
-            o.country = value();
         } else if (a == "--hidden") {
             o.hidden = true;
-        } else if (a == "--receipts") {
-            o.receipts = value().value_or(o.receipts.string());
-        } else if (a == "--ca") {
-            o.ca = value().value_or(o.ca.string());
-        } else if (a == "--adapter") {
-            o.adapter = value().value_or("");
         } else if (a == "--sim") {
             const auto v = value().value_or("");
             std::uint16_t port = 0;

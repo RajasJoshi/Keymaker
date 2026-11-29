@@ -1838,3 +1838,44 @@ demo simple.
   hostile SSID as a formula. `fuzz_receipt` checks that every row, from any
   input, is one well-formed record.
 
+## 23. GUI, packaging and releases (Stage 6)
+
+Full design: `docs/CONFIGURATOR.md` §10 (GUI) and `docs/RELEASE.md`
+(packages, releases, Arch).
+
+* **`gui/keymaker_gui.py`** is two layers. `JobDriver` (plain Python, no GTK)
+  reads `keymaker --json` event lines and turns them into calls on a small UI
+  interface (`progress`, `ask_network`, `ask_password`, `ask_retry`,
+  `finished`, `log`), and turns the answers back into JSON lines. The GTK
+  `Window` implements that interface with one `Gtk.Stack` page per state.
+  The split is what makes `Gui.Driver` possible: the same driver runs against
+  the real `keymaker` and gateway agent with a scripted UI, without a display.
+* **No threads.** `Gio.Subprocess` starts `keymaker` with pipes (stderr
+  merged), `Gio.DataInputStream.read_line_async` reads one line at a time on
+  the GTK main loop, and `wait_async` reports the exit. The job ends when both
+  end-of-output and exit have arrived (`_maybe_ended`), so a crash without a
+  final event is still reported.
+* **Secrets.** The label and the password go to `keymaker`'s stdin only, and
+  each field is cleared as soon as its answer is sent; `build_command` never
+  puts one on the command line (the driver test checks argv). Python cannot
+  wipe its string copies, which is documented as the GUI's one weaker point.
+* **Modes.** One gateway (default) or batch (`--batch`, or the switch): the
+  result page shows Close / Try again, or Next gateway / Done with a tally.
+  An online gateway whose receipt could not be saved (`receipt_error`) shows
+  ⚠ and is counted separately, never as a plain success, and is not offered
+  Try again.
+* **Packaging** (`packaging/CMakeLists.txt`): the `configurator` CMake
+  component holds everything for the provisioning device, so CPack (`.deb`)
+  and the Arch `PKGBUILD` (`cmake --install --component configurator`) ship
+  the same files: `keymaker`, `keymaker-gui`, the two menu entries (each with
+  a batch action), the icon, `keymaker-provision` and the demo CA.
+* **Releases** (`.github/workflows/release.yml`): the `version` job accepts
+  only a `vX.Y.Z` tag equal to the CMake version and the `PKGBUILD` `pkgver`;
+  `ci.yml` runs as a reusable workflow; `publish` counts the files (8 `.deb`,
+  1 Arch, 9 SBOMs), writes `SHA256SUMS` and attests every file with Sigstore
+  build provenance. The owner adds the draft-release step (RELEASE.md §1.1).
+* **SBOMs** (`scripts/make-sbom.py`) read either a `.deb` (`dpkg-deb`) or an
+  Arch package (`.PKGINFO` through `bsdtar`), and record runtime, optional
+  (Recommends / optdepends) and build-time dependencies with the versions on
+  the build machine.
+

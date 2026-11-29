@@ -24,7 +24,7 @@ stage of the plan in the README.
 
 * **Logic** (what to do next, what a failure means) lives in a library that
   does no printing and owns no UI.
-* **Front ends** (CLI, JSON mode, a later GUI, the gateway application) only show
+* **Front ends** (CLI, JSON mode, the GUI, the gateway application) only show
   events and pass answers back.
 
 A new front end therefore cannot weaken the protocol or skip a check: the
@@ -35,7 +35,7 @@ flowchart TB
     subgraph Laptop["Technician laptop: keymaker"]
         W["CLI wizard<br/>(Stage 4)"]
         J["JSON mode<br/>(Stage 4)"]
-        G["GUI<br/>(after v1.0.0)"]
+        G["keymaker-gui<br/>(GTK 4, Stage 6)"]
         E["Provisioning engine<br/>events out, answers in"]
         CL["keymaker_link: BlueZ central<br/>(Stage 4)"]
         C1["keymaker_core: ConfiguratorSession"]
@@ -101,7 +101,7 @@ Each entry says what happened and what to do next, for example:
 | `network_not_found` | The gateway cannot see "Wing4-Clinical" from where it is mounted. |
 | `wrong_password` | The Wi-Fi password for "Wing4-Clinical" was rejected. |
 
-Every front end uses this table, so the CLI, the JSON mode and a later GUI
+Every front end uses this table, so the CLI, the JSON mode and the GUI
 say the same thing.
 
 ### 2.2 CLI wizard (Stage 4, `--loop` in Stage 5)
@@ -130,15 +130,17 @@ Scan the next label, or press Enter to stop:  ▌
   remove even that.
 * Flags exist for scripts and power users, but nothing in the normal flow
   needs one.
-* The `.deb` (Stage 6) installs a desktop launcher that opens the wizard in a
-  terminal, so the technician does not have to open a shell.
+* The `keymaker` package installs menu entries, so the technician does not
+  have to open a shell: **Keymaker** opens the GUI (2.4), **Keymaker
+  (terminal)** this wizard; both for one gateway, with a **Several gateways
+  (batch)** action (RELEASE.md §5).
 
 ### 2.3 JSON mode (Stage 4)
 
 `keymaker --json` exposes the engine as JSON Lines on stdin and stdout: one
 event per line out, one answer per line in, with a version field and
 documented exit codes. It is how scripts drive the configurator, and it is
-the seam a GUI plugs into later.
+the seam the GUI (2.4) plugs into.
 
 ```
 → {"v":1,"event":"found","device_id":"3F9A2C","rssi":-58}
@@ -157,12 +159,14 @@ Rules:
   in on stdin.
 * **No network listener.** stdin and stdout only.
 
-### 2.4 A GUI, after v1.0.0
+### 2.4 The GUI: `keymaker-gui` (Stage 6)
 
-A GUI is planned only after Stage 8. It will be a separate program that starts
-`keymaker --json` and draws its events, so it adds no protocol, crypto or BLE
-code of its own. Nothing in Stages 3 to 8 depends on it, and the JSON mode
-(2.3) is the only interface it needs.
+Owner's decision 2026-11-29: a basic technician GUI ships in Stage 6 instead
+of after v1.0.0. It is a separate program (Python + GTK 4) that starts
+`keymaker --json` for each gateway and draws its events, so it adds no
+protocol, crypto or BLE code of its own; the JSON mode (2.3) is the only
+interface it uses. It covers provisioning and batches; receipt checking stays
+in the CLI. Design: CONFIGURATOR.md §10.
 
 ---
 
@@ -278,7 +282,7 @@ shows every provisioning outcome.
 | 3 | gateway agent split into library and daemon; D-Bus status interface with `Reset()`; state file; `keymaker-provisioned.target`; structured journal fields; `GATEWAY.md` documents all of it |
 | 4 | provisioning engine; message catalogue; CLI wizard (no-argument mode); JSON mode; gateway setup window (`SetupWindowOpen`, `OpenSetupWindow()`), commit on `finish` with rollback, `get_result` |
 | 5 | `--loop` in the wizard and JSON mode; `export-csv` and `verify-receipts` (CONFIGURATOR §9). Site profiles are designed (CONFIGURATOR §9.1) but left out of the demo |
-| 6 | `.deb` contents: desktop launcher (`keymaker`); systemd units, D-Bus policy and the `keymaker` and `keymaker-admin` groups (`teton-gateway`) |
+| 6 | release workflow with attestations and a draft release; desktop launcher (`keymaker`); systemd units, D-Bus policy and the `keymaker` user and `keymaker-admin` group (`teton-gateway`, already built in Stage 3) (RELEASE.md) |
 | 7 | tests: an unprivileged caller cannot call `Reset()`; no secret appears in JSON mode, the state file, D-Bus or the journal |
 | 8 | final user docs for technicians and for whoever integrates the gateway application |
-| after v1.0.0 | GUI over JSON mode |
+| after v1.0.0 | a fuller GUI (receipts, site profiles) over JSON mode |

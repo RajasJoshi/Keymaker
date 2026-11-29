@@ -1,0 +1,38 @@
+# Arch Linux package for the provisioning device: keymaker (CLI), keymaker-gui,
+# the menu entries and keymaker-provision (docs/RELEASE.md §6). Builds from the
+# checkout this file is in:
+#   cd packaging/arch && makepkg -si
+# CI builds it in an archlinux container and the release attests it. The
+# gateway package (teton-gateway) stays Debian/Ubuntu only.
+pkgname=keymaker
+pkgver=0.2.0  # must equal project(keymaker VERSION …) in CMakeLists.txt; CI checks
+pkgrel=1
+pkgdesc="Keymaker provisioning device: Wi-Fi setup for Teton gateways over BLE (DEMO)"
+arch=(x86_64 aarch64)
+url="https://example.com/keymaker"
+license=(Apache-2.0)
+depends=(glibc gcc-libs glib2 openssl bluez python python-gobject gtk4)
+optdepends=('python-cryptography: keymaker-provision (Python hardware-test client)'
+            'python-bleak: keymaker-provision'
+            'python-dbus-fast: keymaker-provision')
+makedepends=(cmake ninja clang nlohmann-json gtest pkgconf python-cryptography)
+# !lto: the project sets its own flags (warnings are errors, hardening); !debug: one package.
+options=(!lto !debug)
+source=()
+
+_root="$(realpath "$startdir/../..")"
+
+build() {
+  export CC=clang CXX=clang++
+  cmake -S "$_root" -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=/usr \
+    -DKEYMAKER_GATEWAY_DAEMON=OFF
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build --component configurator
+}

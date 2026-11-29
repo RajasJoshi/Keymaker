@@ -434,17 +434,18 @@ flowchart TB
         SP2 --> PY["tests/vectors/generate.py<br/>+ Python cryptography"]
         PY --> VEC["handshake_v1.json<br/>56 pinned values"]
     end
-    subgraph gtest["ctest (GoogleTest, 112 tests + 2 on D-Bus, 2 Python end-to-end)"]
+    subgraph gtest["ctest (GoogleTest, 114 tests + 2 on D-Bus, 3 Python end-to-end)"]
         TV["test_vectors.cpp<br/>11 tests: byte-for-byte vs reference"]
         TS["test_session.cpp<br/>35 tests: normal flow + attacks"]
         TG["test_gateway.cpp + test_gateway_files.cpp<br/>32 tests: agent core and its files"]
         TEN["test_engine.cpp<br/>9 tests: keymaker engine vs the real agent"]
-        TRC["test_receipts.cpp<br/>10 tests: verify, tamper, CSV"]
+        TRC["test_receipts.cpp<br/>12 tests: verify, tamper, duplicates,<br/>CSV, safe writes, terminal escaping"]
         TF["test_factory.cpp<br/>4 tests: personalize, load, handshake"]
         TCLI["Cli.EndToEnd<br/>keymaker binary: JSON mode, factory,<br/>--loop, verify-receipts, export-csv, no secrets"]
+        TGUI["Gui.Driver<br/>keymaker-gui JobDriver vs the real<br/>keymaker + agent, no display"]
         TD["test_status_service.cpp<br/>2 tests under dbus-run-session"]
         TPY["Gateway.PythonConfiguratorOverSim<br/>tests/hw/provision.py vs the real agent<br/>(tests/sim/sim_gateway.cpp)"]
-        TP["test_spake2plus.cpp<br/>6 tests: RFC 9383 vector, hostile shares"]
+        TP["test_spake2plus.cpp<br/>7 tests: RFC 9383 vector, hostile shares"]
         TE["test_e2e.cpp<br/>2 tests: real sockets, 2 threads, air capture"]
         TB["test_base64.cpp<br/>2 tests: strict decoding"]
     end
@@ -459,8 +460,20 @@ flowchart TB
         J5["release: amd64 + arm64<br/>+ check-hardening.sh"]
         J6["tidy: clang-tidy, findings are errors"]
         J7["fuzz: 9 targets x 60 s"]
-        J8["gateway-deb: Ubuntu 24.04 + Debian 13,<br/>amd64 + arm64: teton-gateway + keymaker .deb, SBOMs"]
+        J8["gateway-deb: Ubuntu 24.04 + Debian 13,<br/>amd64 + arm64: teton-gateway + keymaker .deb, SBOMs,<br/>desktop-file-validate"]
+        J9["arch-package: archlinux container,<br/>makepkg (all tests), install, SBOM"]
     end
+    subgraph cq[".github/workflows/codeql.yml (pushes, pull requests, weekly)"]
+        Q1["CodeQL security-extended:<br/>C/C++ (release build, no tests),<br/>Python (GUI, scripts), workflows"]
+    end
+    subgraph rel[".github/workflows/release.yml (v* tag, pushed by the owner)"]
+        R1["version: tag = vX.Y.Z = project version<br/>= PKGBUILD pkgver"]
+        R2["ci.yml as a reusable workflow<br/>(every job above)"]
+        R3["publish: SHA256SUMS,<br/>Sigstore build-provenance attestations,<br/>draft GitHub Release"]
+        R1 --> R2 --> R3
+    end
+    J8 --> R3
+    J9 --> R3
     ref --> J1
     gtest --> J3
     gtest --> J4
@@ -663,5 +676,40 @@ flowchart LR
     Y --> O2["verify-receipts: ok line"]
     X --> C["export-csv row<br/>(RFC 4180, formulas defused)"]
     Y --> C
+```
+
+## 19. Technician GUI and releases (stage 6)
+
+```mermaid
+sequenceDiagram
+    participant T as technician
+    participant W as keymaker-gui (GTK window)
+    participant D as JobDriver (no GTK)
+    participant K as keymaker --json
+    participant G as Teton gateway
+    T->>W: label (hidden field), network, Start
+    W->>K: start (Gio.Subprocess, no secret in argv)
+    K-->>D: need_label
+    D->>K: {"answer":"label"} on stdin (field cleared)
+    K->>G: BLE, handshake (all in keymaker)
+    K-->>D: scanning / found / authenticated / choose_network / need_password
+    D->>W: progress, ask_network, ask_password
+    W-->>D: SSID, password (field cleared)
+    D->>K: answers on stdin
+    K-->>D: succeeded (receipt or receipt_error) / failed
+    D->>W: finished
+    W->>T: one gateway: Close (Try again on failure)<br/>batch: Next gateway / Done, tally
+```
+
+```mermaid
+flowchart LR
+    TAG(["owner pushes vX.Y.Z"]) --> V{"tag = v + CMake version<br/>= PKGBUILD pkgver?"}
+    V -- no --> STOP[/"release stops"/]
+    V -- yes --> CI["ci.yml (reusable):<br/>full safety gate"]
+    CI --> DEB["8 x .deb + SBOM<br/>(Ubuntu 24.04, Debian 13; amd64, arm64)"]
+    CI --> ARCH["Arch package + SBOM<br/>(makepkg, all tests)"]
+    DEB --> PUB["publish: count files, SHA256SUMS,<br/>Sigstore build provenance"]
+    ARCH --> PUB
+    PUB --> DRAFT[/"draft GitHub Release<br/>(owner reviews, publishes)"/]
 ```
 

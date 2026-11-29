@@ -8,9 +8,11 @@
 #                  and architecture: a build on Debian 13 does not run on
 #                  Ubuntu 24.04 (newer glibc), so CI builds each in its own container.
 #   keymaker       the provisioning device: the `keymaker` CLI (wizard, JSON
-#                  mode, factory personalize; Stage 4) and the Python test
+#                  mode, --loop, verify-receipts, export-csv, factory
+#                  personalize), keymaker-gui, the menu entries, and the Python test
 #                  configurator `keymaker-provision` kept for hardware tests.
-#                  Built per distribution and architecture, like teton-gateway.
+#                  Built per distribution and architecture, like teton-gateway
+#                  (owner's decision 2026-11-29). Releases: docs/RELEASE.md.
 
 set(KEYMAKER_PACKAGE_SUFFIX "" CACHE STRING "Distribution tag in the package version, e.g. debian13 or ubuntu24.04")
 
@@ -22,6 +24,14 @@ install(FILES ${PROJECT_SOURCE_DIR}/tests/hw/provision.py ${PROJECT_SOURCE_DIR}/
               ${PROJECT_SOURCE_DIR}/tests/vectors/spake2plus.py ${PROJECT_SOURCE_DIR}/demo/pki/teton-demo-root-ca.crt
         DESTINATION share/keymaker COMPONENT configurator)
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION share/doc/keymaker COMPONENT configurator)
+# Technician GUI (docs/CONFIGURATOR.md §10) and the menu entries (docs/RELEASE.md §5):
+# "Keymaker" opens the GUI, "Keymaker (terminal)" the wizard in a terminal.
+install(PROGRAMS ${C}/keymaker-gui DESTINATION bin COMPONENT configurator)
+install(FILES ${PROJECT_SOURCE_DIR}/gui/keymaker_gui.py DESTINATION share/keymaker COMPONENT configurator)
+install(FILES ${C}/com.example.Keymaker.desktop ${C}/keymaker-terminal.desktop DESTINATION share/applications
+        COMPONENT configurator)
+install(PROGRAMS ${C}/keymaker-desktop DESTINATION share/keymaker COMPONENT configurator)
+install(FILES ${C}/keymaker.svg DESTINATION share/icons/hicolor/scalable/apps COMPONENT configurator)
 set(components configurator)
 
 # ---------------------------------------------------------------- teton-gateway
@@ -97,11 +107,15 @@ set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_NAME keymaker)
 set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_SHLIBDEPS ON)
 # bluez: the CLI talks to bluetoothd; the python3 packages are for keymaker-provision.
 set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_DEPENDS "bluez, python3, python3-cryptography, python3-bleak, python3-dbus-fast")
+# keymaker-gui (GTK 4 through PyGObject); the CLI works without them, apt installs Recommends by default.
+set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_RECOMMENDS "python3-gi, gir1.2-gtk-4.0")
 set(CPACK_DEBIAN_CONFIGURATOR_DESCRIPTION
     "Keymaker provisioning device: Wi-Fi setup for Teton gateways over BLE (DEMO)\n"
     " keymaker sends Wi-Fi credentials to a Teton gateway over Bluetooth Low Energy\n"
     " with the Keymaker protocol (SPAKE2+ with the setup code from the label,\n"
     " device certificate check, AES-256-GCM records): a guided wizard, a JSON mode\n"
-    " for scripts, and `keymaker factory personalize` for new gateway identities.\n"
+    " for scripts, batches with signed receipts (verify-receipts, export-csv),\n"
+    " `keymaker factory personalize` for new gateway identities, keymaker-gui\n"
+    " (a GTK 4 technician GUI over the JSON mode) and desktop menu entries.\n"
     " Also ships keymaker-provision, the Python hardware-test client.")
 include(CPack)
