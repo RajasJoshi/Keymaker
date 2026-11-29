@@ -30,7 +30,7 @@ jobs:
     name: reference vectors + demo PKI
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-cryptography openssl
       - run: openssl verify -CAfile demo/pki/teton-demo-root-ca.crt tests/vectors/vector-device.crt
       - run: python3 tests/vectors/generate.py --check
@@ -39,7 +39,7 @@ jobs:
     name: clang-format
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format-19
       - run: git ls-files '*.cpp' '*.hpp' | xargs clang-format-19 --dry-run --Werror
 
@@ -56,7 +56,7 @@ jobs:
           - { preset: release,    arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain
         run: |
           sudo apt-get update
@@ -79,7 +79,7 @@ jobs:
           if grep -l -e 'Wing4-Clinical' -e '4821390756' build/${{ matrix.preset }}/tests/air-capture-*.txt; then
             echo "secret found on the simulated air"; exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: air-capture-${{ matrix.preset }}-${{ matrix.arch }}
@@ -90,7 +90,7 @@ jobs:
     name: clang-tidy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 clang-tidy-19 libclang-rt-19-dev \
@@ -102,7 +102,7 @@ jobs:
     name: fuzz smoke (60 s per target)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 libclang-rt-19-dev \
@@ -110,7 +110,7 @@ jobs:
       - run: cmake --preset fuzz
       - run: cmake --build --preset fuzz
       - run: fuzz/smoke.sh 60
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: fuzz-crashes
@@ -135,7 +135,7 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates git clang-19 lld-19 binutils \
             cmake ninja-build libssl-dev nlohmann-json3-dev libgtest-dev pkgconf \
             libglib2.0-dev libnm-dev libsystemd-dev dbus dpkg-dev file python3 python3-cryptography
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: cmake --preset release -DKEYMAKER_PACKAGE_SUFFIX=${{ matrix.distro }}
       - run: cmake --build --preset release
       - run: ctest --preset release
@@ -149,7 +149,7 @@ jobs:
       - name: SBOM (SPDX)
         run: |
           for deb in build/release/*.deb; do scripts/make-sbom.py "$deb" > "${deb%.deb}.spdx.json"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: keymaker-packages-${{ matrix.distro }}-${{ matrix.arch }}
           path: |
