@@ -117,6 +117,7 @@ struct Bluez::Impl {
     NodeInfoPtr node;
     std::vector<guint> registrations;
     guint signal_sub = 0;
+    guint added_sub = 0;
     bool want_powered = false;
     bool want_adv = false;
     bool app_registered = false;
@@ -308,6 +309,27 @@ struct Bluez::Impl {
         return g_variant_lookup_value(all.get(), name, nullptr);
     }
 
+    /// A device BlueZ has not announced before arrives in one InterfacesAdded
+    /// that already carries Connected = true; BlueZ sends no PropertiesChanged
+    /// for an object it has not published yet. Since no device is kept between
+    /// sessions (PROTOCOL §2.5), every configurator arrives this way (Stage 3
+    /// hardware test). A repeated on_connected for the same device is harmless.
+    void on_interfaces_added(GVariant* params) const {
+        const gchar* path = nullptr;
+        GVariant* ifaces = nullptr;
+        g_variant_get(params, "(&o@a{sa{sv}})", &path, &ifaces); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        const VariantPtr owned(ifaces);
+        if (!std::string_view(path).starts_with(adapter_path + "/")) {
+            return;
+        }
+        const VariantPtr device(g_variant_lookup_value(owned.get(), "org.bluez.Device1", nullptr));
+        gboolean connected = FALSE;
+        if (device && g_variant_lookup(device.get(), "Connected", "b", &connected) == TRUE && // NOLINT
+            connected == TRUE) {
+            events->on_connected(path);
+        }
+    }
+
     void on_properties_changed(const gchar* path, GVariant* params) {
         if (!std::string_view(path).starts_with(adapter_path + "/")) {
             return;
@@ -346,6 +368,11 @@ GVariant* on_get_property(GDBusConnection* /*c*/, const gchar* /*sender*/, const
 void on_signal(GDBusConnection* /*c*/, const gchar* /*sender*/, const gchar* path, const gchar* /*iface*/,
                const gchar* /*signal*/, GVariant* params, gpointer data) {
     static_cast<Bluez::Impl*>(data)->on_properties_changed(path, params);
+}
+
+void on_added_signal(GDBusConnection* /*c*/, const gchar* /*sender*/, const gchar* /*path*/, const gchar* /*iface*/,
+                     const gchar* /*signal*/, GVariant* params, gpointer data) {
+    static_cast<Bluez::Impl*>(data)->on_interfaces_added(params);
 }
 
 const GDBusInterfaceVTable kVTable = {
@@ -474,6 +501,9 @@ Result<std::unique_ptr<Bluez>> Bluez::create(GDBusConnection* bus, std::string d
     impl->signal_sub = g_dbus_connection_signal_subscribe(bus, kBluez, "org.freedesktop.DBus.Properties",
                                                           "PropertiesChanged", nullptr, "org.bluez.Device1",
                                                           G_DBUS_SIGNAL_FLAGS_NONE, on_signal, impl.get(), nullptr);
+    impl->added_sub =
+        g_dbus_connection_signal_subscribe(bus, kBluez, "org.freedesktop.DBus.ObjectManager", "InterfacesAdded", "/",
+                                           nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_added_signal, impl.get(), nullptr);
     // Just Works with NoInputNoOutput, as the default agent (PROTOCOL §2.5).
     impl->call("/org/bluez", "org.bluez.AgentManager1", "RegisterAgent",
                g_variant_new("(os)", kAgentPath, "NoInputNoOutput"), // NOLINT(cppcoreguidelines-pro-type-vararg)
@@ -492,6 +522,9 @@ Bluez::~Bluez() {
     }
     if (impl_->signal_sub != 0) {
         g_dbus_connection_signal_unsubscribe(impl_->bus, impl_->signal_sub);
+    }
+    if (impl_->added_sub != 0) {
+        g_dbus_connection_signal_unsubscribe(impl_->bus, impl_->added_sub);
     }
     for (const guint id : impl_->registrations) {
         g_dbus_connection_unregister_object(impl_->bus, id);

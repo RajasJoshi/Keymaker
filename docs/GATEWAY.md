@@ -139,7 +139,11 @@ guarded by `last_seen` as in the core.
   scan response. The advertisement is unregistered while a session runs and
   whenever the state is not `unprovisioned`.
 * Connections and disconnections are tracked through `org.bluez.Device1`'s
-  `Connected` property. The agent disconnects a device with
+  `Connected` property: from `PropertiesChanged`, and from `InterfacesAdded`
+  for a device BlueZ has not seen before. Since no device is kept between
+  sessions, every configurator arrives that way: BlueZ publishes the new
+  object with `Connected = true` already set and sends no `PropertiesChanged`
+  for it (found in the Stage 3 hardware test). The agent disconnects a device with
   `Device1.Disconnect()` and, after every disconnection, removes it with
   `Adapter1.RemoveDevice()` so no pairing data stays behind (§4.2).
 * After `bye`, when provisioned: unregister the advertisement and the GATT

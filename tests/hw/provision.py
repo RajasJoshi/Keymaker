@@ -358,7 +358,10 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
                 except Exception as e:  # noqa: BLE001 - BleakDBusError and friends: report, do not trace back
                     raise Fail(f"pairing failed: {e}") from None
                 step("paired (LE Secure Connections, Just Works)")
-            info = json.loads(await client.read_gatt_char(INFO))
+            try:
+                info = json.loads(await asyncio.wait_for(client.read_gatt_char(INFO), timeout=10))
+            except asyncio.TimeoutError:
+                raise Fail("no answer to the INFO read after 10 s") from None
             step(f"INFO: {info}")
             if info.get("state") != "unprovisioned":
                 raise Fail(f"gateway state is {info.get('state')!r}")

@@ -1657,7 +1657,10 @@ idea as `ossl.hpp`. Pointer/length interop is fenced in three helpers
   method calls to the daemon. Every call into bluetoothd is **asynchronous**:
   during `RegisterApplication` bluetoothd calls back into our
   `GetManagedObjects`, which would deadlock a synchronous call on the same
-  main loop. Connections are tracked from `Device1.Connected`; after every
+  main loop. Connections are tracked from `Device1.Connected`, both in
+  `PropertiesChanged` and in `InterfacesAdded` (a device seen for the first
+  time arrives already connected, with no `PropertiesChanged`; since devices
+  are removed after each session, that is every configurator); after every
   disconnection the device is removed (`Adapter1.RemoveDevice`), so no pairing
   data stays behind.
 * **NetworkManager (`nm.cpp`).** Builds "Keymaker Wi-Fi" from libnm settings
