@@ -5,6 +5,7 @@ add_executable(keymaker_tests
   unit/test_base64.cpp
   unit/test_e2e.cpp
   unit/test_engine.cpp
+  unit/test_receipts.cpp
   unit/test_factory.cpp
   unit/test_gateway.cpp
   unit/test_gateway_files.cpp

@@ -1,13 +1,6 @@
 #include "keymaker/cli/catalogue.hpp"
 
-#include "keymaker/base64.hpp"
-
 #include <array>
-#include <cerrno>
-#include <cstring>
-#include <fcntl.h>
-#include <nlohmann/json.hpp>
-#include <unistd.h>
 #include <utility>
 
 namespace keymaker::cli {
@@ -103,52 +96,6 @@ const std::vector<std::string_view>& catalogue_codes() {
         return v;
     }();
     return codes;
-}
-
-Bytes receipt_json(const configurator::SignedResult& r, std::uint64_t received_unix) {
-    nlohmann::ordered_json j;
-    j["v"] = 1;
-    j["device_id"] = r.body.device_id;
-    j["received_at"] = received_unix;
-    j["body"] = base64::encode(r.body_bytes);
-    j["sig"] = base64::encode(r.sig_der);
-    j["transcript_hash"] = base64::encode(r.transcript_hash);
-    j["cert"] = base64::encode(r.cert_der);
-    const std::string text = j.dump(2) + "\n";
-    return {text.begin(), text.end()};
-}
-
-Result<std::filesystem::path> save_receipt(const std::filesystem::path& dir, const configurator::SignedResult& r,
-                                           std::uint64_t received_unix) {
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    if (ec) {
-        return fail(ErrorKind::Io, "cannot create " + dir.string() + ": " + ec.message());
-    }
-    std::filesystem::path path = dir / (r.body.device_id + "-" + std::to_string(received_unix) + ".json");
-    const Bytes data = receipt_json(r, received_unix);
-    // O_EXCL: never overwrite an earlier receipt.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open() takes the mode as a vararg
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0644);
-    if (fd < 0) {
-        return fail(ErrorKind::Io, "cannot write " + path.string() + ": " + std::strerror(errno)); // NOLINT
-    }
-    ByteView rest(data);
-    while (!rest.empty()) {
-        const ssize_t n = ::write(fd, rest.data(), rest.size());
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        if (n <= 0) {
-            (void)::close(fd);
-            return fail(ErrorKind::Io, "cannot write " + path.string());
-        }
-        rest = rest.subspan(static_cast<std::size_t>(n));
-    }
-    if (::fsync(fd) != 0 || ::close(fd) != 0) {
-        return fail(ErrorKind::Io, "cannot write " + path.string());
-    }
-    return path;
 }
 
 } // namespace keymaker::cli

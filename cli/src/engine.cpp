@@ -202,6 +202,12 @@ std::expected<Engine::NetChoice, Failure> Engine::pick_network(const Job& job, U
     NetChoice net;
     if (job.ssid) {
         net.ssid = *job.ssid;
+        for (const auto& n : nets->networks) {
+            if (n.ssid == net.ssid) {
+                ui.on_event(NetworkSeen{.ssid = n.ssid, .signal = n.signal});
+                break;
+            }
+        }
     } else if (auto chosen = ui.choose_network(nets->networks)) {
         net.ssid = std::move(*chosen);
     } else {

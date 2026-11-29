@@ -58,6 +58,11 @@ struct Authenticating {};
 struct Authenticated {
     std::string device_id;
 };
+/// The job's network (given in advance) is in the gateway's scan.
+struct NetworkSeen {
+    std::string ssid;
+    std::uint8_t signal = 0; // 0-100
+};
 struct Connecting {
     std::string ssid;
 };
@@ -67,7 +72,8 @@ struct WifiFailed {
 };
 /// The link dropped before `bye`: reconnecting to confirm (PROTOCOL §7.4).
 struct Reconnecting {};
-using Event = std::variant<Scanning, Found, Authenticating, Authenticated, Connecting, WifiFailed, Reconnecting>;
+using Event =
+    std::variant<Scanning, Found, Authenticating, Authenticated, NetworkSeen, Connecting, WifiFailed, Reconnecting>;
 
 /// The front end: shows events, answers questions.
 class Ui {

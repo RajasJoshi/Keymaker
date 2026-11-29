@@ -1,4 +1,4 @@
-# keymaker: the configurator (ARCHITECTURE §2, Stage 4).
+# keymaker: the configurator (ARCHITECTURE §2, Stages 4 and 5).
 #
 #   keymaker_cli      the provisioning engine, message catalogue, receipts and
 #                     the simulated radio: no GLib, builds everywhere, tested in CI
@@ -8,6 +8,7 @@
 add_library(keymaker_cli
   src/catalogue.cpp
   src/engine.cpp
+  src/receipts.cpp
   src/sim_radio.cpp
 )
 add_library(keymaker::cli ALIAS keymaker_cli)

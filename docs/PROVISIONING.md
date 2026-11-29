@@ -12,9 +12,10 @@ explains the code. This document is the operational view.
 | Step | Where it lives | Status |
 |---|---|---|
 | Handshake, encrypted channel, requests, signed result | `keymaker_core` (Stage 2) | done, tested, running over the simulated radio |
-| BLE peripheral (BlueZ), NetworkManager, attempt-counter file, status interface, `.deb` | gateway agent (Stage 3, `docs/GATEWAY.md`) | built and tested in CI; two-Pi hardware test pending |
-| CLI configurator, `factory personalize` | Stage 4 | planned |
-| Site profiles in the CLI, CSV export, `verify-receipts`, `--loop` | Stage 5 | planned (profile format and crypto already in the core) |
+| BLE peripheral (BlueZ), NetworkManager, attempt-counter file, status interface, `.deb` | gateway agent (Stage 3, `docs/GATEWAY.md`) | done, verified on two Raspberry Pi 5s |
+| CLI configurator, `factory personalize` | Stage 4 (`docs/CONFIGURATOR.md`) | done, verified on two Raspberry Pi 5s |
+| CSV export, `verify-receipts`, `--loop` | Stage 5 (`docs/CONFIGURATOR.md` §9) | done, verified on two Raspberry Pi 5s |
+| Site profiles in the CLI | `docs/CONFIGURATOR.md` §9.1 | designed, left out of the demo (owner's decision 2026-11-29); format and crypto in the core |
 
 Timing figures marked *estimate* are to be measured on a Raspberry Pi 5 in
 Stage 3.
@@ -69,7 +70,7 @@ with the code also printed for people as `48213-90756`.
 From this point, holding the label is what authorises someone to provision
 that box.
 
-### 1.2 Site profile (Stage 5)
+### 1.2 Site profile (designed, not in the demo: CONFIGURATOR §9.1)
 
 Once per site, IT puts the SSID, password, security type and country into a
 profile and encrypts it with a passphrase:
@@ -102,7 +103,8 @@ other end, so all authentication is in the application protocol (section 2).
 
 ### 1.4 The technician starts the CLI (Stage 4)
 
-1. Unlocks the site profile with the passphrase.
+1. Types the Wi-Fi password when asked (with a site profile, designed but
+   not in the demo, it would unlock the profile instead).
 2. Scans the label with a USB 2D barcode scanner (which types like a keyboard)
    or types the ID and code.
 3. The CLI derives `(w0, w1)` from the code (scrypt with 128 MiB of memory:
@@ -171,10 +173,11 @@ Each session yields a receipt: the signed result body, the signature, the
 session's transcript hash and the device certificate. The signature covers the
 transcript hash, so a result cannot be copied into another session.
 
-* The CLI exports receipts to CSV, adding its own timestamp (the gateway has no
-  trusted clock).
+* `keymaker export-csv` exports receipts to CSV, adding the configurator's
+  timestamp (the gateway has no trusted clock); every row is verified first and
+  says so (CONFIGURATOR §9.4).
 * `keymaker verify-receipts` re-checks every certificate and signature offline,
-  with only the CA certificate. This is how you prove that a batch of gateways
+  with only the CA certificate (CONFIGURATOR §9.3). This is how you prove that a batch of gateways
   was installed and joined the right network.
 
 ### 1.9 When something goes wrong

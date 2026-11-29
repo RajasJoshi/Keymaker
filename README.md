@@ -21,8 +21,8 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 | Package | Runs on | Purpose |
 |---|---|---|
 | `teton-gateway` | each Teton gateway (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager over GDBus / libnm), systemd service, status interface for the gateway's own application, common demo identity; `.deb` built by CI (stage 3, verified on two Pi 5s) |
-| `keymaker` | the provisioning device: technician laptop or Pi | `keymaker`: guided command-line configurator (wizard, JSON mode for scripts and a later GUI) and `keymaker factory personalize`; also `keymaker-provision`, the Python hardware-test client (`.deb` built by CI) |
-| (factory) | factory / demo setup | `keymaker factory personalize`: per-unit key, certificate, setup code, record and label; site profiles in stage 5 |
+| `keymaker` | the provisioning device: technician laptop or Pi | `keymaker`: guided command-line configurator (wizard, JSON mode for scripts and a later GUI, `--loop` batches, `verify-receipts`, `export-csv`) and `keymaker factory personalize`; also `keymaker-provision`, the Python hardware-test client (`.deb` built by CI) |
+| (factory) | factory / demo setup | `keymaker factory personalize`: per-unit key, certificate, setup code, record and label |
 
 > **Work in progress.** Built in stages; this README is completed in stage 8.
 
@@ -32,7 +32,7 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 | 2 | C++23 protocol core, simulated BLE link, safety tooling, CI | ✅ |
 | 3 | Gateway agent (BlueZ, NetworkManager), `teton-gateway` + `keymaker` `.deb` + SBOMs | ✅ (verified on two Pi 5s) |
 | 4 | Configurator CLI (wizard, JSON mode), factory personalisation, setup window and commit on finish | ✅ (verified on two Pi 5s) |
-| 5 | CLI site profiles, CSV export, receipt verification, batch `--loop` | ⏳ |
+| 5 | Batch `--loop`, receipt verification, CSV export (site profiles designed only) | ✅ (verified on two Pi 5s) |
 | 6 | `.deb` packaging + release workflow (amd64 + arm64, SBOM) | ⏳ |
 | 7 | Security / failure tests, evidence | ⏳ |
 | 8 | Documentation, release | ⏳ |
@@ -94,7 +94,7 @@ does not see yet, build with `-DKEYMAKER_WERROR=OFF` and report it.
 | Data races | `tsan` preset: ThreadSanitizer (the end-to-end test runs device and configurator on two threads) |
 | Buffer safety | `-Wunsafe-buffer-usage` (Clang Safe Buffers) everywhere; raw pointer use is fenced to the OpenSSL / socket boundary |
 | Static analysis | `tidy` preset: clang-tidy (bugprone, cert, core guidelines, analyzer, …), every finding is an error |
-| Hostile input | 8 libFuzzer targets (chunks, text, JSON messages, certificates, site profiles, device and configurator sessions) |
+| Hostile input | 9 libFuzzer targets (chunks, text, JSON messages, certificates, site profiles, device and configurator sessions, receipt files) |
 | Binary hardening | `release` preset: FORTIFY_SOURCE=3, stack protector, stack-clash, CET / BTI, PIE, full RELRO, zero-init; checked by `scripts/check-hardening.sh` |
 | Interoperability | SPAKE2+ in C++ and in the pure-Python reference both reproduce the RFC 9383 test vector; C++ output matches the Python reference vectors byte for byte |
 | Secrets | passwords and setup codes live in wiping containers (`Secret`, `SecureBytes`), never in `std::string`; error messages never echo input |

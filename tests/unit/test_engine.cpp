@@ -8,6 +8,7 @@
 #include "helpers.hpp"
 #include "keymaker/cli/catalogue.hpp"
 #include "keymaker/cli/engine.hpp"
+#include "keymaker/cli/receipts.hpp"
 #include "keymaker/gateway/agent.hpp"
 #include "keymaker/link/sim.hpp"
 
@@ -170,6 +171,8 @@ struct ScriptUi final : cli::Ui {
                     events.emplace_back("authenticating");
                 } else if constexpr (std::is_same_v<T, cli::Authenticated>) {
                     events.emplace_back("authenticated");
+                } else if constexpr (std::is_same_v<T, cli::NetworkSeen>) {
+                    events.push_back("network_seen:" + ev.ssid);
                 } else if constexpr (std::is_same_v<T, cli::Connecting>) {
                     events.emplace_back("connecting");
                 } else if constexpr (std::is_same_v<T, cli::WifiFailed>) {
@@ -234,8 +237,8 @@ TEST(Engine, ProvisionsTheGatewayAndReturnsAVerifiableReceipt) {
     const auto out = run(gw, job(), ui);
     ASSERT_TRUE(out.ok) << (out.failure ? out.failure->code + ": " + out.failure->detail : "");
     EXPECT_TRUE(out.confirmed);
-    EXPECT_EQ(ui.events,
-              (std::vector<std::string>{"scanning", "found", "authenticating", "authenticated", "connecting"}));
+    EXPECT_EQ(ui.events, (std::vector<std::string>{"scanning", "found", "authenticating", "authenticated",
+                                                   "network_seen:" + std::string(kSsid), "connecting"}));
     const auto& r = *out.receipt;
     EXPECT_TRUE(
         configurator::verify_receipt(anchor(), r.cert_der, r.transcript_hash, r.body_bytes, r.sig_der, "3F9A2C", kNow)

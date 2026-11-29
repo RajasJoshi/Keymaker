@@ -81,7 +81,7 @@ timeouts, and turns every outcome into an event:
 | `Scanning` | the device ID being looked for |
 | `Found` | the device ID, signal strength |
 | `Authenticating` | nothing |
-| `ChooseNetwork` | networks the gateway can see (SSID, signal, security); with a site profile, the profile's network and whether it is in range, so the technician only confirms |
+| `ChooseNetwork` | networks the gateway can see (SSID, signal, security); with the network given in advance (`--ssid`), it is shown with its signal (`NetworkSeen`) and nothing is asked (CONFIGURATOR §9.2) |
 | `Connecting` | the SSID |
 | `Succeeded` | the verified receipt (signed result, certificate, transcript hash) |
 | `Failed` | a failure code and whether a retry in the same session is possible |
@@ -99,7 +99,7 @@ Each entry says what happened and what to do next, for example:
 | `locked_out` | Too many wrong codes. This gateway accepts a new try in 4 minutes. |
 | `wrong_device` | This is not the gateway on the label. Check you scanned the right one. |
 | `network_not_found` | The gateway cannot see "Wing4-Clinical" from where it is mounted. |
-| `wrong_password` | The Wi-Fi password in the site profile was rejected. Ask IT to check the profile. |
+| `wrong_password` | The Wi-Fi password for "Wing4-Clinical" was rejected. |
 
 Every front end uses this table, so the CLI, the JSON mode and a later GUI
 say the same thing.
@@ -110,23 +110,24 @@ Running `keymaker` with no arguments starts a guided session: one question at
 a time, numbered choices, no flags to remember.
 
 ```
-$ keymaker
-Site profile: Wing 4 (unlocked)
-Scan the gateway label, or type the code:  ▌
+$ keymaker --ssid Wing4-Clinical --security wpa3 --loop
+Scan the gateway label, or type ID and code (3F9A2C 12345-67890):  ▌
   Looking for Teton-3F9A2C ... found
   Checking it is a genuine Teton gateway ... ok
   The gateway can see Wing4-Clinical (strong signal).
-Join it? [Y/n]  ▌
-  Connecting ... connected, IP 10.4.0.37
-✔ Teton-3F9A2C is online. Receipt saved.
-Scan the next label, or press Enter to stop.
+  Wi-Fi password for Wing4-Clinical:
+  Connecting to Wing4-Clinical ...
+✔ Teton-3F9A2C is online on Wing4-Clinical, IP 10.4.0.37.
+  Receipt saved: …/3F9A2C-1795950345.json
+Scan the next label, or press Enter to stop:  ▌
 ```
 
 * The label is entered with a USB 2D barcode scanner (it types like a
   keyboard); typing the code is the fallback.
 * The gateway is chosen automatically: the label names the ID.
-* The Wi-Fi password comes from the site profile; the technician never sees
-  or types it.
+* The Wi-Fi password is typed without echo (or sent on stdin in JSON mode).
+  A site profile, designed but not in the demo (CONFIGURATOR §9.1), would
+  remove even that.
 * Flags exist for scripts and power users, but nothing in the normal flow
   needs one.
 * The `.deb` (Stage 6) installs a desktop launcher that opens the wizard in a
@@ -152,8 +153,8 @@ Rules:
 * **No secrets in events.** The Wi-Fi password and the setup code never
   appear in output.
 * **No secrets in arguments or environment variables**, which other local
-  users can read through `/proc`. The site profile comes from a file; its
-  passphrase and a typed setup code come in on stdin.
+  users can read through `/proc`. The setup code and the Wi-Fi password come
+  in on stdin.
 * **No network listener.** stdin and stdout only.
 
 ### 2.4 A GUI, after v1.0.0
@@ -276,7 +277,7 @@ shows every provisioning outcome.
 |---|---|
 | 3 | gateway agent split into library and daemon; D-Bus status interface with `Reset()`; state file; `keymaker-provisioned.target`; structured journal fields; `GATEWAY.md` documents all of it |
 | 4 | provisioning engine; message catalogue; CLI wizard (no-argument mode); JSON mode; gateway setup window (`SetupWindowOpen`, `OpenSetupWindow()`), commit on `finish` with rollback, `get_result` |
-| 5 | `--loop` in the wizard; site profiles, CSV export and `verify-receipts` through the same engine |
+| 5 | `--loop` in the wizard and JSON mode; `export-csv` and `verify-receipts` (CONFIGURATOR §9). Site profiles are designed (CONFIGURATOR §9.1) but left out of the demo |
 | 6 | `.deb` contents: desktop launcher (`keymaker`); systemd units, D-Bus policy and the `keymaker` and `keymaker-admin` groups (`teton-gateway`) |
 | 7 | tests: an unprivileged caller cannot call `Reset()`; no secret appears in JSON mode, the state file, D-Bus or the journal |
 | 8 | final user docs for technicians and for whoever integrates the gateway application |

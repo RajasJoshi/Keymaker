@@ -94,6 +94,15 @@ SEEDS = {
         "no_confirm_raw": b"\x02" + frames(bad_confirm),
         "raw_after_auth": b"\x03" + frames(ref_record("c2d_1", 1)),
     },
+    "fuzz_receipt": {
+        "valid": js({"v": 1, "device_id": "3F9A2C", "received_at": 1800000000, "body": V["result_body_b64"],
+                     "sig": V["result_sig_b64"], "transcript_hash": base64.b64encode(b("th_hex")).decode(),
+                     "cert": V["device_cert_der_b64"]}),
+        "edited_body": js({"v": 1, "device_id": "3F9A2C", "received_at": 1800000000,
+                           "body": base64.b64encode(b("result_body_b64").replace(b"192", b"=10")).decode(),
+                           "sig": V["result_sig_b64"], "transcript_hash": base64.b64encode(b("th_hex")).decode(),
+                           "cert": V["device_cert_der_b64"]}),
+    },
     "fuzz_configurator": {
         "raw_handshake": b"\x00" + frames(b("m2_b64"), b("m3_b64"), ref_record("d2c_1", 1)),
         "raw_locked": b"\x00" + frames(plain_error),
