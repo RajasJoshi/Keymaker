@@ -12,7 +12,7 @@ explains the code. This document is the operational view.
 | Step | Where it lives | Status |
 |---|---|---|
 | Handshake, encrypted channel, requests, signed result | `keymaker_core` (Stage 2) | done, tested, running over the simulated radio |
-| BLE peripheral (BlueZ), NetworkManager, attempt-counter file | gateway agent (Stage 3) | next |
+| BLE peripheral (BlueZ), NetworkManager, attempt-counter file, status interface, `.deb` | gateway agent (Stage 3, `docs/GATEWAY.md`) | built and tested in CI; two-Pi hardware test pending |
 | CLI configurator, `factory personalize` | Stage 4 | planned |
 | Site profiles in the CLI, CSV export, `verify-receipts`, `--loop` | Stage 5 | planned (profile format and crypto already in the core) |
 
@@ -42,7 +42,7 @@ For each gateway:
 * a device ID, six uppercase hex characters, for example `3F9A2C`;
 * a fresh P-256 key pair, and a certificate for `Teton-3F9A2C` signed by the
   Teton CA (CA:FALSE, digitalSignature);
-* a random 8-digit setup code;
+* a random 10-digit setup code, drawn uniformly from a CSPRNG;
 * the SPAKE2+ record `(w0, L)` derived from the code and the device ID.
 
 The gateway stores the key, the certificate and the record under
@@ -50,8 +50,10 @@ The gateway stores the key, the certificate and the record under
 only on the label, printed as a QR code:
 
 ```
-TETON:1;ID=3F9A2C;CODE=48213907;
+TETON:1;ID=3F9A2C;CODE=4821390756;
 ```
+
+with the code also printed for people as `48213-90756`.
 
 From this point, holding the label is what authorises someone to provision
 that box.
@@ -76,8 +78,10 @@ With no network configured, the agent:
 * advertises the Keymaker service UUID, with scan-response name `Teton-3F9A2C`;
 * exposes a readable INFO characteristic:
   `{"device_id":"3F9A2C","state":"unprovisioned","v":1}`;
-* accepts **one** configurator at a time. A second connection gets
-  `{"t":"error","code":"busy"}` and is dropped.
+* accepts **one** configurator at a time. During a session it stops
+  advertising; a second laptop that connects anyway is refused at pairing (or
+  gets an error on its writes and `"state":"busy"` from INFO) and is
+  disconnected, without disturbing the session (PROTOCOL §2.3).
 
 Every characteristic requires an encrypted link: the connection is encrypted
 at the Bluetooth level with LE Secure Connections (Just Works, no bonds kept),
@@ -90,10 +94,10 @@ other end, so all authentication is in the application protocol (section 2).
 1. Unlocks the site profile with the passphrase.
 2. Scans the label with a USB 2D barcode scanner (which types like a keyboard)
    or types the ID and code.
-3. The CLI derives `(w0, w1)` from the code (100 000 PBKDF2 iterations:
-   well under 0.1 s on a laptop; about 17 ms measured on a desktop).
+3. The CLI derives `(w0, w1)` from the code (scrypt with 128 MiB of memory:
+   about 0.3 s measured on a laptop). The gateway never runs this step.
 4. It scans for exactly `Teton-3F9A2C` with the Keymaker service UUID,
-   connects, pairs (LE Secure Connections only, Just Works), requests ATT MTU
+   connects, pairs (LE Secure Connections, Just Works), requests ATT MTU
    517 and subscribes to TX notifications. The laptop uses a rotating private
    Bluetooth address, so technicians cannot be tracked between sites.
 
@@ -182,7 +186,7 @@ There are two independent layers, so an attacker has to break both:
 
 | Layer | What it is | What it protects against |
 |---|---|---|
-| Bluetooth link | LE Secure Connections only, Just Works, 16-byte key, no bonds (PROTOCOL §2.5) | Passive listeners: after pairing, every packet is AES-CCM encrypted, including the handshake and the certificate |
+| Bluetooth link | LE Secure Connections, Just Works, 16-byte key, no bonds (PROTOCOL §2.5) | Passive listeners: after pairing, every packet is AES-CCM encrypted, including the handshake and the certificate |
 | Keymaker | SPAKE2+ with the device certificate, then AES-256-GCM records (PROTOCOL §4–§5) | Passive listeners **and** a man in the middle, fake gateways, replay, tampering. End to end: the credentials are encrypted before they reach the radio and decrypted only inside the gateway's agent |
 
 Just Works cannot detect a man in the middle, so the Bluetooth layer alone
@@ -342,7 +346,7 @@ real limit is human: mounting, powering, scanning the label.
 There is no server, no shared database and no network involved, so there is
 nothing to coordinate. Each laptop carries the CA certificate and the site
 profile. Throughput grows linearly with headcount. Two technicians cannot both
-provision one gateway: the second gets `busy`.
+provision one gateway: the second is refused and told the gateway is busy.
 
 ### 3.4 Many sites
 
@@ -354,7 +358,7 @@ hundreds of gateways per site it is the first thing worth adding.
 ### 3.5 Manufacturing
 
 * Per-device cost is small: one key pair, one certificate signature, one
-  PBKDF2 derivation.
+  scrypt derivation (about 0.3 s and 128 MiB, PROTOCOL §4.1).
 * **ID space:** 6 hex characters is 16.7 million devices. Beyond that, the
   label and protocol version change.
 * **The code exists only on the label.** A lost label means the gateway cannot
@@ -369,8 +373,9 @@ hundreds of gateways per site it is the first thing worth adding.
 The blast radius stays at one device:
 
 * **Stealing one gateway's record** puts only that gateway's code at risk, by
-  brute force (10^8 codes × 100 000 PBKDF2 iterations). The salt includes the
-  device ID, so nothing can be precomputed across the fleet.
+  brute force: 10^10 codes, each guess a 128 MiB scrypt run, roughly a month
+  of one high-end GPU per device (PROTOCOL §14). The salt includes the device
+  ID, so nothing can be precomputed across the fleet.
 * **A leaked CA key** lets an attacker mint certificates, but still yields no
   credentials: confirmV needs the gateway's record.
 * **The site-profile passphrase** is the one secret shared by every technician

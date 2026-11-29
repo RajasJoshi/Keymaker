@@ -73,8 +73,8 @@ Result<ResultBody> verify_receipt(const cert::TrustAnchor& anchor, ByteView cert
 class ConfiguratorSession {
   public:
     /// Begin a session with the device on `label`. Returns the session and M1.
-    /// Derives the SPAKE2+ secrets from the code (PBKDF2, 100 000 iterations:
-    /// well under 0.1 s on a laptop; about 17 ms measured on a desktop).
+    /// Derives the SPAKE2+ secrets from the code (scrypt, 128 MiB: about
+    /// 0.3 s measured on a laptop, PROTOCOL §4.1).
     static std::pair<ConfiguratorSession, Bytes> start(cert::TrustAnchor anchor, const Label& label,
                                                        std::uint64_t now_unix);
     /// With secrets already derived (batch mode, tests). A non-empty `fixed_x`

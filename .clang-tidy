@@ -18,7 +18,7 @@ Checks: '-*,bugprone-*,-bugprone-easily-swappable-parameters,cert-*,clang-analyz
 #                                operator[] on std containers/span is bounds-checked and aborts
 #   (the last three only exist in clang-tidy 21+; older versions ignore them)
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*/(core|link)/(include|src)/.*'
+HeaderFilterRegex: '.*/(core|link|gateway)/(include|src|glib)/.*'
 FormatStyle: file
 CheckOptions:
   - key: readability-function-cognitive-complexity.Threshold

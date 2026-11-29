@@ -1,8 +1,9 @@
-# Stage 2 CI: the full safety gate on Ubuntu 24.04, amd64 and arm64. Runs on
-# pushes to main, dev and stage* branches, on stage-*/v* tags, on pull
+# CI: the full safety gate on Ubuntu 24.04, amd64 and arm64, and the .deb
+# packages + SBOMs for Ubuntu 24.04 and Debian 13 (Stage 3): teton-gateway for
+# the gateway, keymaker (architecture all) for the provisioning device. Runs
+# on pushes to main, dev and stage* branches, on stage-*/v* tags, on pull
 # requests, and by hand (workflow_dispatch; GitHub shows that button only once
-# this file is on the default branch). Packaging (.deb + SBOM) is added in
-# stage 3/6.
+# this file is on the default branch). Signing and release: Stage 6.
 name: ci
 
 on:
@@ -29,7 +30,7 @@ jobs:
     name: reference vectors + demo PKI
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-cryptography openssl
       - run: openssl verify -CAfile demo/pki/teton-demo-root-ca.crt tests/vectors/vector-device.crt
       - run: python3 tests/vectors/generate.py --check
@@ -38,7 +39,7 @@ jobs:
     name: clang-format
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format-19
       - run: git ls-files '*.cpp' '*.hpp' | xargs clang-format-19 --dry-run --Werror
 
@@ -55,12 +56,13 @@ jobs:
           - { preset: release,    arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 lld-19 libclang-rt-19-dev \
-            cmake ninja-build libssl-dev nlohmann-json3-dev libgtest-dev
+            cmake ninja-build libssl-dev nlohmann-json3-dev libgtest-dev \
+            pkgconf libglib2.0-dev libnm-dev libsystemd-dev dbus python3-cryptography
       - name: TSan needs a smaller mmap randomisation on current runner kernels
         if: matrix.preset == 'tsan'
         run: sudo sysctl vm.mmap_rnd_bits=28
@@ -69,15 +71,15 @@ jobs:
       - run: ctest --preset ${{ matrix.preset }}
       - name: Verify binary hardening
         if: matrix.preset == 'release'
-        run: scripts/check-hardening.sh build/release/tests/keymaker_tests
+        run: scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway
       - name: Wi-Fi password and setup code must not appear on the simulated air
         run: |
           ls build/${{ matrix.preset }}/tests/air-capture-*.txt
           # `! cmd` does not trip `set -e`, so fail explicitly.
-          if grep -l -e 'Wing4-Clinical' -e '48213907' build/${{ matrix.preset }}/tests/air-capture-*.txt; then
+          if grep -l -e 'Wing4-Clinical' -e '4821390756' build/${{ matrix.preset }}/tests/air-capture-*.txt; then
             echo "secret found on the simulated air"; exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: air-capture-${{ matrix.preset }}-${{ matrix.arch }}
@@ -88,11 +90,11 @@ jobs:
     name: clang-tidy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 clang-tidy-19 libclang-rt-19-dev \
-            cmake ninja-build libssl-dev nlohmann-json3-dev
+            cmake ninja-build libssl-dev nlohmann-json3-dev pkgconf libglib2.0-dev libnm-dev libsystemd-dev
       - run: cmake --preset tidy -DBUILD_TESTING=OFF
       - run: cmake --build --preset tidy
 
@@ -100,7 +102,7 @@ jobs:
     name: fuzz smoke (60 s per target)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 libclang-rt-19-dev \
@@ -108,8 +110,48 @@ jobs:
       - run: cmake --preset fuzz
       - run: cmake --build --preset fuzz
       - run: fuzz/smoke.sh 60
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: fuzz-crashes
           path: build/fuzz/corpus/artifacts/
+
+  gateway-deb:
+    name: .deb packages (${{ matrix.distro }}, ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: ubuntu24.04, image: 'ubuntu:24.04',  arch: amd64, runner: ubuntu-24.04 }
+          - { distro: ubuntu24.04, image: 'ubuntu:24.04',  arch: arm64, runner: ubuntu-24.04-arm }
+          - { distro: debian13,    image: 'debian:trixie', arch: amd64, runner: ubuntu-24.04 }
+          - { distro: debian13,    image: 'debian:trixie', arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    steps:
+      - name: Toolchain and libraries
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git clang-19 lld-19 binutils \
+            cmake ninja-build libssl-dev nlohmann-json3-dev libgtest-dev pkgconf \
+            libglib2.0-dev libnm-dev libsystemd-dev dbus dpkg-dev file python3 python3-cryptography
+      - uses: actions/checkout@v7
+      - run: cmake --preset release -DKEYMAKER_PACKAGE_SUFFIX=${{ matrix.distro }}
+      - run: cmake --build --preset release
+      - run: ctest --preset release
+      - run: scripts/check-hardening.sh build/release/gateway/keymaker-gateway
+      - name: Package
+        run: cd build/release && cpack -G DEB
+      - name: Inspect packages
+        run: |
+          ls build/release/teton-gateway_*.deb build/release/keymaker_*_all.deb
+          for deb in build/release/*.deb; do dpkg-deb --info "$deb"; dpkg-deb --contents "$deb"; done
+      - name: SBOM (SPDX)
+        run: |
+          for deb in build/release/*.deb; do scripts/make-sbom.py "$deb" > "${deb%.deb}.spdx.json"; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: keymaker-packages-${{ matrix.distro }}-${{ matrix.arch }}
+          path: |
+            build/release/*.deb
+            build/release/*.spdx.json

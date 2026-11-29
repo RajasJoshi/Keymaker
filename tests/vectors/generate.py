@@ -2,9 +2,10 @@
 """Reference test-vector generator for docs/PROTOCOL.md (v1).
 
 An *independent* implementation of every deterministic step of the protocol:
-Python `cryptography` for ECDSA / AES-GCM / PBKDF2, and the pure-Python SPAKE2+
-in spake2plus.py (checked against the RFC 9383 test vector on every run). The
-C++ core must reproduce these values byte for byte.
+Python `cryptography` for ECDSA / AES-GCM / PBKDF2, hashlib for scrypt, and the
+pure-Python SPAKE2+ in spake2plus.py (checked against the RFC 9383 and RFC 7914
+test vectors on every run). The C++ core must reproduce these values byte for
+byte.
 
     python3 generate.py            # (re)write handshake_v1.json
     python3 generate.py --check    # fail if handshake_v1.json would change (CI)
@@ -43,7 +44,8 @@ LABEL = b"TETON-PROV-v1"
 # SPAKE2+ profile (PROTOCOL §4)
 SPAKE_CONTEXT = LABEL + b"|spake2plus"
 SPAKE_ID_PROVER = b""  # configurators are anonymous
-SPAKE_ITERATIONS = 100_000
+SPAKE_SCRYPT_N, SPAKE_SCRYPT_R, SPAKE_SCRYPT_P = 1 << 17, 8, 1  # 128 MiB per derivation
+SETUP_CODE_DIGITS = 10
 
 
 def spake_id_verifier(device_id: str) -> bytes:
@@ -52,6 +54,20 @@ def spake_id_verifier(device_id: str) -> bytes:
 
 def spake_salt(device_id: str) -> bytes:
     return hashlib.sha256(LABEL + b"|spake2plus-salt|" + device_id.encode()).digest()
+
+
+def parse_setup_code(text: str) -> str:
+    """PROTOCOL §6: 10 digits; dashes and spaces are ignored."""
+    code = text.replace("-", "").replace(" ", "")
+    if len(code) != SETUP_CODE_DIGITS or not code.isascii() or not code.isdigit():
+        raise ValueError("setup code must be 10 digits, like 12345-67890")
+    return code
+
+
+def spake_w(code: str, device_id: str) -> tuple[int, int]:
+    """(w0, w1) for a setup code and device ID: the registration of PROTOCOL §4.1."""
+    return sp2.derive_w(code.encode(), SPAKE_ID_PROVER, spake_id_verifier(device_id), spake_salt(device_id),
+                        SPAKE_SCRYPT_N, SPAKE_SCRYPT_R, SPAKE_SCRYPT_P)
 
 
 def b64(b: bytes) -> str:
@@ -72,7 +88,7 @@ def th(ctx: bytes, *msgs: bytes) -> bytes:
 
 
 def chunks(msg: bytes, mtu: int) -> list[bytes]:
-    size = mtu - 3 - 1
+    size = min(mtu - 3 - 1, 511)  # a chunk is at most 512 bytes (PROTOCOL §2.4)
     parts = [msg[i:i + size] for i in range(0, len(msg), size)] or [b""]
     out = []
     for i, p in enumerate(parts):
@@ -122,13 +138,13 @@ def main() -> int:
     cert_der = dev_cert.public_bytes(serialization.Encoding.DER)
 
     device_id = inp["device_id"]
-    code = inp["setup_code"]
+    code = parse_setup_code(inp["setup_code"])
 
     # --- registration (factory): the gateway stores only (w0, L), never the code
     sp2.self_test()
     id_v = spake_id_verifier(device_id)
     salt_w = spake_salt(device_id)
-    w0, w1 = sp2.derive_w(code.encode(), SPAKE_ID_PROVER, id_v, salt_w, SPAKE_ITERATIONS)
+    w0, w1 = spake_w(code, device_id)
     L = sp2.mul(w1, sp2.G)
 
     # --- handshake
@@ -154,7 +170,7 @@ def main() -> int:
     k_c2d, k_d2c = okm[:32], okm[32:]
 
     # A wrong code changes w0/w1, so the confirmation values no longer match.
-    w0_bad, w1_bad = sp2.derive_w(b"00000000", SPAKE_ID_PROVER, id_v, salt_w, SPAKE_ITERATIONS)
+    w0_bad, w1_bad = spake_w("0" * SETUP_CODE_DIGITS, device_id)
     X_bad = sp2.share_p(x, w0_bad)
     Zb, Vb = sp2.verifier_zv(y, w0, L, X_bad)  # what the real gateway computes
     ks_bad_v = sp2.key_schedule(sp2.transcript(SPAKE_CONTEXT, SPAKE_ID_PROVER, id_v, X_bad, Y, Zb, Vb, w0), X_bad, Y)
@@ -192,7 +208,9 @@ def main() -> int:
         "spake_context": SPAKE_CONTEXT.decode(),
         "spake_id_prover": SPAKE_ID_PROVER.decode(),
         "spake_id_verifier": id_v.decode(),
-        "spake_iterations": SPAKE_ITERATIONS,
+        "spake_scrypt_n": SPAKE_SCRYPT_N,
+        "spake_scrypt_r": SPAKE_SCRYPT_R,
+        "spake_scrypt_p": SPAKE_SCRYPT_P,
         "spake_salt_hex": salt_w.hex(),
         "w0_hex": w0.to_bytes(32, "big").hex(),
         "w1_hex": w1.to_bytes(32, "big").hex(),
@@ -210,7 +228,7 @@ def main() -> int:
         "confirm_p_hex": ks["confirm_p"].hex(),
         "confirm_v_hex": ks["confirm_v"].hex(),
         "k_shared_hex": ks["k_shared"].hex(),
-        "wrong_code_00000000_share_p_hex": sp2.encode(X_bad).hex(),
+        "wrong_code_0000000000_share_p_hex": sp2.encode(X_bad).hex(),
         "m1_b64": b64(m1),
         "m2_b64": b64(m2),
         "m3_b64": b64(m3),
@@ -233,6 +251,7 @@ def main() -> int:
         "chunks_m2_mtu23_b64": [b64(c) for c in chunks(m2, 23)],
         "chunks_m2_mtu185_b64": [b64(c) for c in chunks(m2, 185)],
         "chunks_m1_mtu517_b64": [b64(c) for c in chunks(m1, 517)],
+        "chunks_m2_mtu517_b64": [b64(c) for c in chunks(m2, 517)],
         "site_profile_passphrase": sp["passphrase"],
         "site_profile_iterations": sp["iterations"],
         "site_profile_key_hex": sp_key.hex(),

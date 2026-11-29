@@ -25,22 +25,23 @@ Result<SetupCode> SetupCode::parse(std::string_view text) {
         if (c == '-' || c == ' ') {
             continue;
         }
-        if (c < '0' || c > '9' || digits.size() == 8) {
-            return fail(ErrorKind::Invalid, "setup code must be 8 digits, like 1234-5678");
+        if (c < '0' || c > '9' || digits.size() == kSetupCodeDigits) {
+            return fail(ErrorKind::Invalid, "setup code must be 10 digits, like 12345-67890");
         }
         digits.push_back(static_cast<std::uint8_t>(c));
     }
-    if (digits.size() != 8) {
-        return fail(ErrorKind::Invalid, "setup code must be 8 digits, like 1234-5678");
+    if (digits.size() != kSetupCodeDigits) {
+        return fail(ErrorKind::Invalid, "setup code must be 10 digits, like 12345-67890");
     }
     return SetupCode(Secret(as_chars(digits)));
 }
 
 std::string SetupCode::formatted() const {
     const std::string_view d = digits();
-    std::string out(d.substr(0, 4));
+    constexpr std::size_t kHalf = kSetupCodeDigits / 2;
+    std::string out(d.substr(0, kHalf));
     out.push_back('-');
-    out.append(d.substr(4));
+    out.append(d.substr(kHalf));
     return out;
 }
 

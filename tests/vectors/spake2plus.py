@@ -107,10 +107,17 @@ def hkdf(ikm: bytes, info: bytes, length: int, salt: bytes = b"") -> bytes:
 
 
 # ---------------------------------------------------------------- SPAKE2+
-def derive_w(pw: bytes, id_prover: bytes, id_verifier: bytes, salt: bytes, iterations: int) -> tuple[int, int]:
-    """RFC 9383 3.2 with PBKDF2-HMAC-SHA256, 80 bytes (40 per half: 256 + 64 bits)."""
+def scrypt(pw: bytes, salt: bytes, n: int, r: int, p: int, length: int) -> bytes:
+    """scrypt (RFC 7914) via hashlib, with the memory limit set to exactly what
+    the parameters need (B: p*128r bytes, V: 128r*(N+2) bytes), as the C++ core does."""
+    return hashlib.scrypt(pw, salt=salt, n=n, r=r, p=p, maxmem=128 * r * (n + 2 + p), dklen=length)
+
+
+def derive_w(pw: bytes, id_prover: bytes, id_verifier: bytes, salt: bytes,
+             n: int, r: int, p: int) -> tuple[int, int]:
+    """RFC 9383 3.2 with scrypt, 80 bytes (40 per half: 256 + 64 bits)."""
     data = lp(pw) + lp(id_prover) + lp(id_verifier)
-    ws = hashlib.pbkdf2_hmac("sha256", data, salt, iterations, 80)
+    ws = scrypt(data, salt, n, r, p, 80)
     return int.from_bytes(ws[:40], "big") % N, int.from_bytes(ws[40:], "big") % N
 
 
@@ -152,8 +159,12 @@ def key_schedule(tt: bytes, X, Y) -> dict:
 
 def self_test() -> None:
     """RFC 9383 Appendix C, P256-SHA256-HKDF-HMAC-SHA256 (values copied from the
-    published test vectors; w0/w1 are given directly there)."""
+    published test vectors; w0/w1 are given directly there), and the RFC 7914
+    §12 scrypt vector for the password hashing step."""
     h = bytes.fromhex
+    assert scrypt(b"pleaseletmein", b"SodiumChloride", 16384, 8, 1, 64) == h(
+        "7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2"
+        "d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887")
     w0 = 0xbb8e1bbcf3c48f62c08db243652ae55d3e5586053fca77102994f23ad95491b3
     w1 = 0x7e945f34d78785b8a3ef44d0df5a1a97d6b3b460409a345ca7830387a74b1dba
     x = 0xd1232c8e8693d02368976c174e2088851b8365d0d79a9eee709c6a05a2fad539

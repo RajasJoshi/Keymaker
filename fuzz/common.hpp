@@ -31,7 +31,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 namespace keymaker::fuzz {
 
 inline constexpr std::uint64_t kNow = 1'800'000'000; // inside the demo certificates' validity
-inline constexpr std::string_view kCode = "48213907";
+inline constexpr std::string_view kCode = "4821390756";
 inline constexpr std::string_view kDeviceId = "3F9A2C";
 
 /// The fuzzer hands us (pointer, length); this is the one place we turn it into a span.
@@ -97,7 +97,7 @@ template <std::size_t N> std::array<std::uint8_t, N> vec_array(const std::string
 }
 
 /// The vector gateway, with the SPAKE2+ record from the reference vectors
-/// (no PBKDF2 per run).
+/// (no scrypt per run).
 inline std::shared_ptr<const device::DeviceIdentity> identity() {
     static const auto id = [] {
         auto rec = spake2plus::VerifierRecord::from_bytes(vec("w0_hex"), vec("L_hex"));
@@ -146,7 +146,7 @@ inline std::vector<ByteView> frames(ByteView in, std::size_t max_frames = 16) {
 /// A store that never fails, so the lockout logic runs but never blocks forever.
 class FuzzStore final : public device::AttemptStore {
   public:
-    device::AttemptState load() override { return state_; }
+    Result<device::AttemptState> load() override { return state_; }
     keymaker::Status save(const device::AttemptState& s) override {
         state_ = s;
         return {};

@@ -30,6 +30,7 @@ find_package(nlohmann_json 3.11 REQUIRED)
 
 add_subdirectory(core)
 add_subdirectory(link)
+add_subdirectory(gateway)
 
 if(BUILD_TESTING AND NOT KEYMAKER_FUZZ)
   enable_testing()
@@ -39,3 +40,5 @@ endif()
 if(KEYMAKER_FUZZ)
   add_subdirectory(fuzz)
 endif()
+
+add_subdirectory(packaging)

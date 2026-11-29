@@ -29,8 +29,11 @@ namespace keymaker::spake2plus {
 inline constexpr std::size_t kPointLen = 65; // SEC1 uncompressed
 inline constexpr std::size_t kScalarLen = 32;
 inline constexpr std::size_t kConfirmLen = 32;
-/// PBKDF2 iterations for w0/w1 (within the range Matter uses for the same job).
-inline constexpr std::uint32_t kIterations = 100'000;
+/// scrypt cost for w0/w1 (PROTOCOL §4.1): 128 MiB and about 0.3 s per
+/// derivation on a laptop. Only the factory (once per device) and the
+/// configurator (once per session) pay it; the gateway never derives anything,
+/// so the cost lands on whoever tries codes against a stolen record.
+inline constexpr crypto::ScryptParams kScrypt{.n = std::uint64_t{1} << 17U, .r = 8, .p = 1};
 inline constexpr std::string_view kContext = "TETON-PROV-v1|spake2plus";
 
 using Point = std::array<std::uint8_t, kPointLen>;
@@ -62,12 +65,12 @@ struct VerifierRecord {
     static Result<VerifierRecord> from_bytes(ByteView w0, ByteView L);
 };
 
-/// RFC 9383 §3.2 with PBKDF2-HMAC-SHA256 producing 80 bytes:
-/// w0s || w1s = PBKDF2(len(pw)||pw || len(idProver)||idProver || len(idVerifier)||idVerifier,
-///                     salt, iterations); w0 = w0s mod n, w1 = w1s mod n.
-ProverSecrets derive_secrets(ByteView password, const Params& params, ByteView salt, std::uint32_t iterations);
-/// Keymaker profile: password = the 8 code digits,
-/// salt = SHA-256("TETON-PROV-v1|spake2plus-salt|" || device ID), kIterations.
+/// RFC 9383 §3.2 with scrypt producing 80 bytes:
+/// w0s || w1s = scrypt(len(pw)||pw || len(idProver)||idProver || len(idVerifier)||idVerifier,
+///                     salt, cost); w0 = w0s mod n, w1 = w1s mod n.
+ProverSecrets derive_secrets(ByteView password, const Params& params, ByteView salt, const crypto::ScryptParams& cost);
+/// Keymaker profile: password = the 10 code digits,
+/// salt = SHA-256("TETON-PROV-v1|spake2plus-salt|" || device ID), kScrypt.
 ProverSecrets derive_secrets(const SetupCode& code, std::string_view device_id);
 crypto::Hash keymaker_salt(std::string_view device_id);
 /// Registration (factory): the record for these secrets.

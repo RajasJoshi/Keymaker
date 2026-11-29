@@ -58,7 +58,9 @@ TEST(Vectors, Spake2PlusRegistration) {
     EXPECT_EQ(params.context, vectors().at("spake_context").get<std::string>());
     EXPECT_EQ(params.id_prover, vectors().at("spake_id_prover").get<std::string>());
     EXPECT_EQ(params.id_verifier, vectors().at("spake_id_verifier").get<std::string>());
-    EXPECT_EQ(spake2plus::kIterations, vectors().at("spake_iterations").get<std::uint32_t>());
+    EXPECT_EQ(spake2plus::kScrypt.n, vectors().at("spake_scrypt_n").get<std::uint64_t>());
+    EXPECT_EQ(spake2plus::kScrypt.r, vectors().at("spake_scrypt_r").get<std::uint32_t>());
+    EXPECT_EQ(spake2plus::kScrypt.p, vectors().at("spake_scrypt_p").get<std::uint32_t>());
     EXPECT_EQ(to_vec(spake2plus::keymaker_salt(id)), vbin("spake_salt_hex"));
 
     const auto secrets = spake2plus::derive_secrets(code, id);
@@ -134,7 +136,7 @@ TEST(Vectors, Chunking) {
         const char* key;
     };
     for (const Case& c : {Case{"m2_b64", 23, "chunks_m2_mtu23_b64"}, Case{"m2_b64", 185, "chunks_m2_mtu185_b64"},
-                          Case{"m1_b64", 517, "chunks_m1_mtu517_b64"}}) {
+                          Case{"m1_b64", 517, "chunks_m1_mtu517_b64"}, Case{"m2_b64", 517, "chunks_m2_mtu517_b64"}}) {
         std::vector<Bytes> expected;
         for (const auto& e : vectors().at(c.key)) {
             expected.push_back(unb64(e.get<std::string>()));
@@ -219,5 +221,5 @@ TEST(Vectors, StateMachinesReproduceWireBytes) {
     const auto after = dev.handle(vbin("m4_b64"), store, kNow);
     ASSERT_EQ(after.size(), 1U);
     EXPECT_TRUE(dev.is_authenticated());
-    EXPECT_EQ(store.load().failures, 0U);
+    EXPECT_EQ(store.state.failures, 0U);
 }

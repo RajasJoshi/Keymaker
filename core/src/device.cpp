@@ -159,7 +159,12 @@ Result<std::vector<DeviceEvent>> DeviceSession::on_hello(ByteView m1, std::uint6
     if (v != kProtocolVersion) {
         return fail(ErrorKind::Version, "unsupported protocol version " + std::to_string(v));
     }
-    AttemptState state = store.load();
+    auto loaded = store.load();
+    if (!loaded) {
+        // Fail closed: without a trustworthy counter, never reveal confirmV.
+        return fail(ErrorKind::Protocol, "cannot read attempt counter: " + loaded.error().message());
+    }
+    AttemptState state = *loaded;
     now = std::max(now, state.last_seen);
     if (now < state.locked_until) {
         phase_ = Closed{};
@@ -203,7 +208,11 @@ Result<std::vector<DeviceEvent>> DeviceSession::on_hello(ByteView m1, std::uint6
 Result<std::vector<DeviceEvent>> DeviceSession::on_confirm(ByteView m4, ByteView confirm_p, AttemptStore& store,
                                                            std::uint64_t now) {
     auto& phase = std::get<AwaitConfirm>(phase_);
-    AttemptState state = store.load();
+    auto loaded = store.load();
+    if (!loaded) {
+        return fail(ErrorKind::Protocol, "cannot read attempt counter: " + loaded.error().message());
+    }
+    AttemptState state = *loaded;
     now = std::max(now, state.last_seen);
 
     if (!crypto::equal_ct(confirm_p, phase.keys.confirm_p)) {

@@ -3,7 +3,6 @@
 #include "ossl.hpp"
 
 #include <algorithm>
-#include <openssl/core_names.h>
 #include <openssl/obj_mac.h>
 #include <span>
 #include <utility>
@@ -282,34 +281,14 @@ Result<VerifierRecord> VerifierRecord::from_bytes(ByteView w0, ByteView L) {
     return r;
 }
 
-ProverSecrets derive_secrets(ByteView password, const Params& params, ByteView salt, std::uint32_t iterations) {
+ProverSecrets derive_secrets(ByteView password, const Params& params, ByteView salt, const crypto::ScryptParams& cost) {
     SecureBytes input;
     append_lp(input, password);
     append_lp(input, as_bytes(params.id_prover));
     append_lp(input, as_bytes(params.id_verifier));
 
-    const ossl::KdfPtr kdf = ossl::fetch_kdf("PBKDF2");
-    const ossl::KdfCtxPtr kctx(EVP_KDF_CTX_new(kdf.get()));
-    if (!kctx) {
-        ossl::fatal("EVP_KDF_CTX_new(PBKDF2)");
-    }
-    std::string digest = "SHA2-256";
-    std::uint64_t iter = iterations;
-    int pkcs5 = 1; // inputs are fixed by this function: no SP 800-132 caller checks needed
-    // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast): OSSL_PARAM only reads these
-    const std::array<OSSL_PARAM, 6> kp{
-        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD, input.data(), input.size()),
-        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, const_cast<std::uint8_t*>(salt.data()), salt.size()),
-        OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_ITER, &iter),
-        OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest.data(), 0),
-        OSSL_PARAM_construct_int(OSSL_KDF_PARAM_PKCS5, &pkcs5),
-        OSSL_PARAM_construct_end(),
-    };
-    // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
     SecretArray<80> ws; // w0s || w1s, 40 bytes each (256 + 64 bits, RFC 9383 §3.2)
-    if (EVP_KDF_derive(kctx.get(), ws.bytes.data(), ws.bytes.size(), kp.data()) != 1) {
-        ossl::fatal("EVP_KDF_derive(PBKDF2)");
-    }
+    crypto::scrypt(input, salt, cost, ws.bytes);
     const Curve c;
     const std::span<const std::uint8_t> all(ws.bytes);
     const auto reduce = [&c](ByteView half) {
@@ -332,7 +311,7 @@ crypto::Hash keymaker_salt(std::string_view device_id) {
 }
 
 ProverSecrets derive_secrets(const SetupCode& code, std::string_view device_id) {
-    return derive_secrets(as_bytes(code.digits()), keymaker_params(device_id), keymaker_salt(device_id), kIterations);
+    return derive_secrets(as_bytes(code.digits()), keymaker_params(device_id), keymaker_salt(device_id), kScrypt);
 }
 
 VerifierRecord make_record(const ProverSecrets& secrets) {

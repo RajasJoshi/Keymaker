@@ -23,7 +23,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
             std::abort();
         }
     }
-    if (auto c = SetupCode::parse(text); c && c->digits().size() != 8) {
+    if (auto c = SetupCode::parse(text); c && c->digits().size() != kSetupCodeDigits) {
         std::abort();
     }
     // Record padding: anything accepted must re-pad to exactly the same bytes.

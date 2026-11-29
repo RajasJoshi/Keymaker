@@ -290,6 +290,34 @@ SecureBytes hkdf_sha256(ByteView ikm, ByteView salt, ByteView info, std::size_t 
     return out;
 }
 
+void scrypt(ByteView password, ByteView salt, const ScryptParams& params, std::span<std::uint8_t> out) {
+    const ossl::KdfPtr kdf = ossl::fetch_kdf("SCRYPT");
+    const ossl::KdfCtxPtr kctx(EVP_KDF_CTX_new(kdf.get()));
+    if (!kctx) {
+        ossl::fatal("EVP_KDF_CTX_new(SCRYPT)");
+    }
+    std::uint64_t n = params.n;
+    std::uint32_t r = params.r;
+    std::uint32_t p = params.p;
+    // OpenSSL's own check: p * 128r bytes for B plus 128r * (N + 2) for V.
+    std::uint64_t maxmem = std::uint64_t{128} * r * (n + 2 + p);
+    // NOLINTBEGIN(cppcoreguidelines-pro-type-const-cast): OSSL_PARAM only reads these
+    const std::array<OSSL_PARAM, 7> kp{
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD, const_cast<std::uint8_t*>(password.data()),
+                                          password.size()),
+        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, const_cast<std::uint8_t*>(salt.data()), salt.size()),
+        OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_N, &n),
+        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_SCRYPT_R, &r),
+        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_SCRYPT_P, &p),
+        OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_MAXMEM, &maxmem),
+        OSSL_PARAM_construct_end(),
+    };
+    // NOLINTEND(cppcoreguidelines-pro-type-const-cast)
+    if (EVP_KDF_derive(kctx.get(), out.data(), out.size(), kp.data()) != 1) {
+        ossl::fatal("EVP_KDF_derive(SCRYPT)");
+    }
+}
+
 Hash hmac_sha256(ByteView key, ByteView data) {
     Hash out{};
     std::size_t len = 0;
