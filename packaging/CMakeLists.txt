@@ -16,7 +16,8 @@ set(KEYMAKER_PACKAGE_SUFFIX "" CACHE STRING "Distribution tag in the package ver
 # ---------------------------------------------------------------- keymaker (provisioning device)
 set(C ${CMAKE_CURRENT_SOURCE_DIR}/configurator)
 install(PROGRAMS ${C}/keymaker-provision DESTINATION bin COMPONENT configurator)
-install(FILES ${PROJECT_SOURCE_DIR}/tests/hw/provision.py ${PROJECT_SOURCE_DIR}/tests/vectors/generate.py
+install(FILES ${PROJECT_SOURCE_DIR}/tests/hw/provision.py ${PROJECT_SOURCE_DIR}/tests/hw/bluez_agent.py
+              ${PROJECT_SOURCE_DIR}/tests/vectors/generate.py
               ${PROJECT_SOURCE_DIR}/tests/vectors/spake2plus.py ${PROJECT_SOURCE_DIR}/demo/pki/teton-demo-root-ca.crt
         DESTINATION share/keymaker COMPONENT configurator)
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION share/doc/keymaker COMPONENT configurator)
@@ -93,7 +94,7 @@ set(CPACK_DEBIAN_GATEWAY_DESCRIPTION
 
 set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_NAME keymaker)
 set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_ARCHITECTURE all)
-set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_DEPENDS "python3, python3-cryptography, python3-bleak")
+set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_DEPENDS "python3, python3-cryptography, python3-bleak, python3-dbus-fast")
 set(CPACK_DEBIAN_CONFIGURATOR_DESCRIPTION
     "Keymaker provisioning device: Wi-Fi setup for Teton gateways over BLE (DEMO)\n"
     " keymaker-provision sends Wi-Fi credentials to a Teton gateway over Bluetooth\n"

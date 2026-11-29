@@ -327,8 +327,16 @@ async def provision_sim(args: argparse.Namespace, psk: str, wrong_psk: str | Non
 async def provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | None) -> dict:
     try:
         from bleak import BleakClient, BleakScanner
+        import bluez_agent
     except ImportError:  # pragma: no cover - hardware tool
-        raise Fail("needs bleak: sudo apt install python3-bleak") from None
+        raise Fail("needs bleak and dbus-fast: sudo apt install python3-bleak python3-dbus-fast") from None
+    # Our own NoInputNoOutput agent (PROTOCOL §2.5): without it the desktop's
+    # agent asks for a confirmation click and pairing waits (second Pi test).
+    async with bluez_agent.no_input_no_output():
+        return await _provision_ble(args, psk, wrong_psk, BleakClient, BleakScanner)
+
+
+async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | None, BleakClient, BleakScanner) -> dict:
     label_id, _ = parse_label(args.label)
     name = f"Teton-{label_id}"
     print(f"Looking for {name} ...", flush=True)

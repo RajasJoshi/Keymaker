@@ -412,7 +412,7 @@ the simulated link, so a problem in the client shows up before the Pis.
 On **Pi B** (provisioning device):
 
 ```bash
-sudo apt install ./keymaker_0.2.0~debian13_all.deb              # pulls in python3-bleak, python3-cryptography
+sudo apt install ./keymaker_0.2.0~debian13_all.deb              # pulls in python3-bleak, python3-dbus-fast, python3-cryptography
 keymaker-provision --label 'TETON:1;ID=3F9A2C;CODE=4821390756;' \
     --ssid <your network> --security wpa2 --country GB --wrong-password-first
 ```
@@ -461,7 +461,7 @@ same tree with CPack's DEB generator (one component each):
 | Package | Device | Architecture | Contents |
 |---|---|---|---|
 | `teton-gateway` | the Teton gateway | amd64, arm64 | the agent and everything below, plus the common demo identity |
-| `keymaker` | the provisioning device | `all` | `keymaker-provision` (the Stage 3 Python test configurator), the Python reference it imports, the demo CA; depends on `python3`, `python3-cryptography`, `python3-bleak`. The C++ CLI configurator replaces its contents in Stage 4 |
+| `keymaker` | the provisioning device | `all` | `keymaker-provision` (the Stage 3 Python test configurator), its own BlueZ pairing agent (`bluez_agent.py`: `NoInputNoOutput`, the default agent while a session runs, so the desktop's agent never asks for a click; PROTOCOL §2.5), the Python reference it imports, the demo CA; depends on `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`. The C++ CLI configurator replaces its contents in Stage 4 |
 
 **Demo identity (`teton-gateway`).** The package carries one identity that is
 the same on every gateway: device ID `3F9A2C`, the public vector certificate
