@@ -476,3 +476,17 @@ column, so a handover sheet never presents an unverified receipt as good.
    `body` of a copy of a receipt → that file `FAIL`, exit 1.
 3. `keymaker export-csv --out site.csv`, open it in a spreadsheet: one row
    per receipt, `verified = yes`.
+
+#### 9.7.1 Results (2026-11-29)
+
+All checks passed on two Raspberry Pi 5s (Raspberry Pi OS 13), packages from
+CI (`debian13`, arm64), WPA3-Personal network, demo identity.
+
+| Check | Result |
+|---|---|
+| `--loop` | label, "The gateway can see …" with signal, WPA3 join, receipt, "Scan the next label"; `keymaker-gateway reset` on the gateway, same label again: online again; Enter → `Done: 2 online, 0 joined without confirmation, 0 failed.`, exit 0 |
+| `verify-receipts` | every receipt `ok`, exit 0, including receipts written by the Stage 4 build |
+| Edited receipt (body changed) | `FAIL zz-edited.json: device signature invalid`, `1 of 4 receipts failed.`, exit 1 |
+| `export-csv` | with the edited receipt: written, `1 not verified`, exit 1; to an existing file: refused (`File exists`); only good receipts: exit 0. Opens in LibreOffice Calc with aligned columns and `verified = no` for the edited row |
+| No bond kept | `bluetoothctl devices Paired` empty on both Pis |
+

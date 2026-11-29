@@ -14,7 +14,7 @@ explains the code. This document is the operational view.
 | Handshake, encrypted channel, requests, signed result | `keymaker_core` (Stage 2) | done, tested, running over the simulated radio |
 | BLE peripheral (BlueZ), NetworkManager, attempt-counter file, status interface, `.deb` | gateway agent (Stage 3, `docs/GATEWAY.md`) | done, verified on two Raspberry Pi 5s |
 | CLI configurator, `factory personalize` | Stage 4 (`docs/CONFIGURATOR.md`) | done, verified on two Raspberry Pi 5s |
-| CSV export, `verify-receipts`, `--loop` | Stage 5 (`docs/CONFIGURATOR.md` §9) | built and tested in the simulator; two-Pi hardware test pending |
+| CSV export, `verify-receipts`, `--loop` | Stage 5 (`docs/CONFIGURATOR.md` §9) | done, verified on two Raspberry Pi 5s |
 | Site profiles in the CLI | `docs/CONFIGURATOR.md` §9.1 | designed, left out of the demo (owner's decision 2026-11-29); format and crypto in the core |
 
 Timing figures marked *estimate* are to be measured on a Raspberry Pi 5 in
