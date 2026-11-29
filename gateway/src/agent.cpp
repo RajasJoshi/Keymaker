@@ -74,10 +74,19 @@ Result<Actions> Agent::start(Clock now) {
     }
     state_ = std::move(*loaded);
     started_ = true;
+    now_ms_ = now.mono_ms;
     Actions out;
     if (state_.state == LifecycleState::Unprovisioned) {
-        out.emplace_back(SetBluetooth{.on = true});
-        out.emplace_back(SetAdvertising{.on = true});
+        if (state_.pending_uuid) {
+            // PROTOCOL §7.4: a reboot during the fail-safe rolls back.
+            out.emplace_back(DeleteWifi{.connection_uuid = *state_.pending_uuid});
+            out.emplace_back(Log{.event = "rolled_back", .detail = "reboot before finish"});
+            state_.pending_uuid.reset();
+            state_.last_result.reset();
+            persist(out);
+        }
+        window_until_ms_ = now.mono_ms + cfg_.setup_window_ms;
+        open_window(out);
     } else {
         if (state_.country) {
             out.emplace_back(SetCountry{.country = *state_.country});
@@ -105,28 +114,97 @@ void Agent::set_state(LifecycleState st, Actions& out) {
 
 void Agent::become_provisioned(Actions& out) {
     down_since_ms_.reset(); // the connection was just shown to work
+    window_open_ = false;
     set_state(LifecycleState::Provisioned, out);
     out.emplace_back(SetAdvertising{.on = false});
     out.emplace_back(SetBluetooth{.on = false});
 }
 
-Actions Agent::reset(Clock /*now*/) {
+// ----------------------------------------------------------------- setup window (PROTOCOL §2.1)
+
+std::uint64_t Agent::window_end_ms() const {
+    return pending_ ? std::max(window_until_ms_, pending_->deadline_ms) : window_until_ms_;
+}
+
+void Agent::open_window(Actions& out) {
+    if (window_open_) {
+        return; // already open; the caller extended window_until_ms_
+    }
+    window_open_ = true;
+    out.emplace_back(SetBluetooth{.on = true});
+    if (!session_) {
+        out.emplace_back(SetAdvertising{.on = true});
+    }
+    out.emplace_back(Log{.event = "setup_window", .detail = "open"});
+}
+
+void Agent::close_window(Actions& out) {
+    if (!window_open_) {
+        return;
+    }
+    window_open_ = false;
+    out.emplace_back(SetAdvertising{.on = false});
+    out.emplace_back(SetBluetooth{.on = false});
+    out.emplace_back(Log{.event = "setup_window", .detail = "closed"});
+    out.emplace_back(Publish{.status = status()});
+}
+
+Actions Agent::open_setup_window(Clock now) {
+    now_ms_ = now.mono_ms;
+    Actions out;
+    if (state_.state != LifecycleState::Unprovisioned) {
+        out.emplace_back(Log{.event = "setup_window", .detail = "not opened: provisioned (use reset)"});
+        return out;
+    }
+    window_until_ms_ = std::max(window_until_ms_, now.mono_ms + cfg_.setup_window_ms);
+    open_window(out);
+    out.emplace_back(Publish{.status = status()});
+    return out;
+}
+
+// ----------------------------------------------------------------- commit and rollback (PROTOCOL §7.4)
+
+void Agent::roll_back(const std::string& why, Actions& out) {
+    if (!pending_) {
+        return;
+    }
+    out.emplace_back(DeleteWifi{.connection_uuid = pending_->uuid});
+    out.emplace_back(Log{.event = "rolled_back", .detail = why});
+    pending_.reset();
+    // The pending result is dropped with it (PROTOCOL §7.4), also from the
+    // status interface: LastResult must not show a success for a network
+    // the gateway no longer has.
+    last_sent_result_.reset();
+    state_.last_result.reset();
+    state_.pending_uuid.reset();
+    persist(out);
+}
+
+Actions Agent::reset(Clock now) {
+    now_ms_ = now.mono_ms;
     Actions out;
     if (session_) {
         end_session("reset", out, true);
     }
+    if (pending_ && pending_->uuid != state_.connection_uuid) {
+        out.emplace_back(DeleteWifi{.connection_uuid = pending_->uuid});
+    }
+    pending_.reset();
     if (state_.connection_uuid) {
         out.emplace_back(DeleteWifi{.connection_uuid = *state_.connection_uuid});
     }
     state_.connection_uuid.reset();
     state_.country.reset();
     state_.last_result.reset();
+    state_.pending_uuid.reset();
+    last_sent_result_.reset();
     down_since_ms_.reset();
     // The attempt counter is kept on purpose: a reset must not hand out new
     // guesses (GATEWAY.md §14 Q5).
     set_state(LifecycleState::Unprovisioned, out);
-    out.emplace_back(SetBluetooth{.on = true});
-    out.emplace_back(SetAdvertising{.on = true});
+    window_until_ms_ = now.mono_ms + cfg_.setup_window_ms;
+    window_open_ = false; // reopen from scratch: power on and advertise again
+    open_window(out);
     out.emplace_back(Publish{.status = status()});
     return out;
 }
@@ -135,18 +213,21 @@ StatusSnapshot Agent::status() const {
     return StatusSnapshot{.state = state_.state,
                           .device_id = id_->device_id,
                           .session_active = session_.has_value(),
+                          .setup_window_open = window_open_,
                           .last_result = state_.last_result};
 }
 
 // ----------------------------------------------------------------- connections
 
 bool Agent::allow_pairing(const ConnId& conn) const {
-    return started_ && state_.state == LifecycleState::Unprovisioned && (!session_ || session_->conn == conn);
+    return started_ && state_.state == LifecycleState::Unprovisioned && window_open_ &&
+           (!session_ || session_->conn == conn);
 }
 
 Actions Agent::on_connected(const ConnId& conn, Clock now) {
+    now_ms_ = now.mono_ms;
     Actions out;
-    if (!started_ || state_.state != LifecycleState::Unprovisioned) {
+    if (!started_ || state_.state != LifecycleState::Unprovisioned || !window_open_) {
         out.emplace_back(Disconnect{.conn = conn});
         return out;
     }
@@ -165,7 +246,8 @@ Actions Agent::on_connected(const ConnId& conn, Clock now) {
     return out;
 }
 
-Actions Agent::on_disconnected(const ConnId& conn, Clock /*now*/) {
+Actions Agent::on_disconnected(const ConnId& conn, Clock now) {
+    now_ms_ = now.mono_ms;
     Actions out;
     if (session_ && session_->conn == conn) {
         end_session("disconnected", out, false);
@@ -173,7 +255,7 @@ Actions Agent::on_disconnected(const ConnId& conn, Clock /*now*/) {
     return out;
 }
 
-void Agent::end_session(const std::string& reason, Actions& out, bool disconnect) {
+void Agent::end_session(const std::string& reason, Actions& out, bool disconnect, bool commit) {
     if (!session_) {
         return;
     }
@@ -183,17 +265,42 @@ void Agent::end_session(const std::string& reason, Actions& out, bool disconnect
     if (session_->pending == Pending::Wifi) {
         out.emplace_back(CancelWifi{});
     }
-    const bool provisioned = session_->success_sent;
+    const bool success = session_->success_sent;
     std::optional<std::string> uuid = session_->success_uuid;
-    std::optional<std::string> country = session_->wifi_country;
+    std::optional<std::string> country = session_->success_country;
     session_.reset();
     out.emplace_back(Log{.event = "session_end", .detail = reason});
-    if (provisioned) {
+    if (commit && success) {
         state_.connection_uuid = std::move(uuid);
         state_.country = std::move(country);
+        state_.pending_uuid.reset();
+        pending_.reset();
         become_provisioned(out);
-    } else if (state_.state == LifecycleState::Unprovisioned) {
-        out.emplace_back(SetAdvertising{.on = true});
+        out.emplace_back(Publish{.status = status()});
+        return;
+    }
+    if (success && uuid) {
+        // Joined but never acknowledged: keep the connection, wait for the
+        // configurator to come back, roll back after the fail-safe.
+        if (!pending_ || pending_->uuid != *uuid) {
+            pending_ = PendingJoin{.uuid = *uuid, .country = std::move(country), .deadline_ms = 0};
+        }
+        if (pending_->deadline_ms == 0) {
+            pending_->deadline_ms = now_ms_ + cfg_.failsafe_ms;
+        }
+        state_.pending_uuid = pending_->uuid;
+        persist(out);
+        out.emplace_back(Log{.event = "pending", .detail = "no finish; rollback after the fail-safe"});
+    }
+    if (pending_ && now_ms_ >= pending_->deadline_ms) {
+        roll_back("no finish within the fail-safe", out);
+    }
+    if (state_.state == LifecycleState::Unprovisioned) {
+        if (now_ms_ >= window_end_ms()) {
+            close_window(out);
+        } else {
+            out.emplace_back(SetAdvertising{.on = true});
+        }
     }
     out.emplace_back(Publish{.status = status()});
 }
@@ -209,6 +316,7 @@ Bytes Agent::info(const ConnId& conn) const {
 // ----------------------------------------------------------------- messages
 
 WriteOutcome Agent::on_write(const ConnId& conn, ByteView chunk, std::size_t mtu, Clock now) {
+    now_ms_ = now.mono_ms;
     WriteOutcome w;
     if (!session_ || session_->conn != conn) {
         // Not the central in session: ATT error to that client only, then drop it.
@@ -283,7 +391,28 @@ void Agent::handle_request(device::Request& req, Clock now, Actions& out) {
         out.emplace_back(RequestScan{});
         return;
     }
+    if (std::holds_alternative<device::GetResultRequest>(req)) {
+        // PROTOCOL §7.6: the last result, signed for this session.
+        if (!last_sent_result_) {
+            (void)send(s.dev.reply_error("no_result", "no result since boot or reset"), out);
+            return;
+        }
+        const bool ok = last_sent_result_->ok;
+        if (send(s.dev.reply_result(*last_sent_result_), out) && session_) {
+            session_->success_sent = ok && pending_.has_value();
+            session_->success_uuid = session_->success_sent ? std::optional(pending_->uuid) : std::nullopt;
+            session_->success_country = session_->success_sent ? pending_->country : std::nullopt;
+        }
+        return;
+    }
     if (auto* sw = std::get_if<device::SetWifiRequest>(&req)) {
+        if (pending_) {
+            // A new set_wifi replaces the pending connection (the adapter
+            // removes it before joining the new network).
+            pending_.reset();
+            state_.pending_uuid.reset();
+            persist(out);
+        }
         s.pending = Pending::Wifi;
         s.wifi_ssid = sw->creds.ssid;
         s.wifi_country = sw->creds.country;
@@ -298,15 +427,16 @@ void Agent::handle_request(device::Request& req, Clock now, Actions& out) {
         }
         return;
     }
-    // finish: answer bye, then end the session (provisioned if the last
-    // set_wifi succeeded).
+    // finish: answer bye, then end the session. It commits only if the last
+    // result this session sent was a success (PROTOCOL §7.4).
     (void)send(s.dev.reply_bye(), out);
-    end_session("finished", out, true);
+    end_session("finished", out, true, true);
 }
 
 // ----------------------------------------------------------------- system answers
 
-Actions Agent::on_scan_result(const Result<std::vector<Network>>& networks, Clock /*now*/) {
+Actions Agent::on_scan_result(const Result<std::vector<Network>>& networks, Clock now) {
+    now_ms_ = now.mono_ms;
     Actions out;
     if (!session_ || session_->pending != Pending::Scan) {
         return out; // session ended meanwhile
@@ -320,6 +450,7 @@ Actions Agent::on_scan_result(const Result<std::vector<Network>>& networks, Cloc
 }
 
 Actions Agent::on_wifi_result(const WifiOutcome& outcome, Clock now) {
+    now_ms_ = now.mono_ms;
     Actions out;
     if (!session_ || session_->pending != Pending::Wifi) {
         out.emplace_back(Log{.event = "result_ignored", .detail = "no request waiting"});
@@ -352,20 +483,23 @@ void Agent::finish_wifi(const WifiOutcome& outcome, Clock now, Actions& out) {
     // A failed retry after a success replaces it: only the last result counts.
     s.success_sent = false;
     s.success_uuid.reset();
+    s.success_country.reset();
     state_.last_result = body;
+    last_sent_result_ = body;
     persist(out);
     out.emplace_back(
         Log{.event = "result", .detail = body.ok ? std::string("ok") : std::string(to_string(*body.reason))});
-    // Provisioned only once the signed success result is on its way, so the
-    // gateway never goes silent without the technician getting a receipt.
+    // Committed only when `finish` acknowledges this signed success (PROTOCOL §7.4).
     if (send(s.dev.reply_result(body), out) && session_) {
         session_->success_sent = body.ok;
         session_->success_uuid = body.ok ? outcome.connection_uuid : std::nullopt;
+        session_->success_country = body.ok ? s.wifi_country : std::nullopt;
         out.emplace_back(Publish{.status = status()});
     }
 }
 
 Actions Agent::on_connectivity(bool up, Clock now) {
+    now_ms_ = now.mono_ms;
     Actions out;
     if (state_.state == LifecycleState::Unprovisioned) {
         return out;
@@ -396,6 +530,13 @@ std::optional<std::uint64_t> Agent::next_deadline_ms() const {
         if (session_->pending == Pending::Wifi) {
             consider(session_->wifi_deadline_ms);
         }
+    } else if (state_.state == LifecycleState::Unprovisioned) {
+        if (pending_) {
+            consider(pending_->deadline_ms);
+        }
+        if (window_open_) {
+            consider(window_end_ms());
+        }
     }
     if (state_.state == LifecycleState::Provisioned && down_since_ms_) {
         consider(*down_since_ms_ + cfg_.retry_window_ms);
@@ -404,6 +545,7 @@ std::optional<std::uint64_t> Agent::next_deadline_ms() const {
 }
 
 Actions Agent::on_timer(Clock now) {
+    now_ms_ = now.mono_ms;
     Actions out;
     const std::uint64_t t = now.mono_ms;
     if (session_ && session_->pending == Pending::Wifi && t >= session_->wifi_deadline_ms) {
@@ -418,6 +560,17 @@ Actions Agent::on_timer(Clock now) {
             end_session("idle timeout", out, true);
         } else if (t >= s.started_ms + cfg_.session_ms) {
             end_session("session timeout", out, true);
+        }
+    }
+    if (!session_ && state_.state == LifecycleState::Unprovisioned) {
+        // A session running at the deadline is not cut short; end_session
+        // repeats these checks when it ends.
+        if (pending_ && t >= pending_->deadline_ms) {
+            roll_back("no finish within the fail-safe", out);
+            out.emplace_back(Publish{.status = status()});
+        }
+        if (window_open_ && t >= window_end_ms()) {
+            close_window(out);
         }
     }
     if (state_.state == LifecycleState::Provisioned && down_since_ms_ && t >= *down_since_ms_ + cfg_.retry_window_ms) {

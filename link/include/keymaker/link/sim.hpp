@@ -90,6 +90,8 @@ class SimCentralConn final : public CentralLink {
     Result<std::optional<Bytes>> next_notification() override;
     /// Advertised name, e.g. "Teton-3F9A2C".
     [[nodiscard]] const std::string& name() const noexcept { return name_; }
+    /// Make next_notification() fail after `timeout` without data (0 = wait forever).
+    keymaker::Status set_receive_timeout(std::chrono::milliseconds timeout);
 
   private:
     Fd fd_;

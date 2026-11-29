@@ -3,7 +3,7 @@
 // demo identity, in-memory state, and a fake NetworkManager that accepts one
 // password. Not packaged.
 //
-//   keymaker_sim_gateway [--code 4821390756]
+//   keymaker_sim_gateway [--code 4821390756] [--identity DIR]
 //
 // Prints "PORT <n>" once listening on 127.0.0.1, serves one configurator, and
 // exits 0 if that session left the gateway provisioned, 3 otherwise. The
@@ -11,6 +11,7 @@
 // read from the environment so it never appears on a command line.
 
 #include "keymaker/gateway/agent.hpp"
+#include "keymaker/gateway/files.hpp"
 #include "keymaker/label.hpp"
 #include "keymaker/link/sim.hpp"
 #include "keymaker/spake2plus.hpp"
@@ -35,16 +36,21 @@ std::string read_text(const std::string& path) {
     return ss.str();
 }
 
-int serve(std::string_view code_text) {
+Result<std::shared_ptr<const device::DeviceIdentity>> demo_identity(std::string_view code_text) {
     const std::string src = KEYMAKER_SOURCE_DIR;
     auto code = SetupCode::parse(code_text);
     if (!code) {
-        std::fprintf(stderr, "sim gateway: %s\n", code.error().message().c_str()); // NOLINT
-        return 2;
+        return keymaker::fail(code.error());
     }
-    auto id = device::DeviceIdentity::from_pem("3F9A2C", read_text(src + "/tests/vectors/vector-device.crt"),
-                                               read_text(src + "/tests/vectors/vector-device.key"),
-                                               spake2plus::make_record(spake2plus::derive_secrets(*code, "3F9A2C")));
+    return device::DeviceIdentity::from_pem("3F9A2C", read_text(src + "/tests/vectors/vector-device.crt"),
+                                            read_text(src + "/tests/vectors/vector-device.key"),
+                                            spake2plus::make_record(spake2plus::derive_secrets(*code, "3F9A2C")));
+}
+
+int serve(std::string_view code_text, std::string_view identity_dir) {
+    // --identity: a directory as `keymaker factory personalize` writes it, loaded
+    // exactly as the real gateway loads /var/lib/keymaker/identity.
+    auto id = identity_dir.empty() ? demo_identity(code_text) : load_identity(std::string(identity_dir));
     if (!id) {
         std::fprintf(stderr, "sim gateway: %s\n", id.error().message().c_str()); // NOLINT
         return 2;
@@ -59,65 +65,74 @@ int serve(std::string_view code_text) {
     const auto now = [&mono] { return Clock{.mono_ms = mono, .unix_s = 1'800'000'000}; };
     (void)agent.start(now());
 
-    auto peripheral = link::sim::SimPeripheral::bind(0, "Teton-3F9A2C", 185, nullptr);
+    auto peripheral = link::sim::SimPeripheral::bind(0, "Teton-" + (*id)->device_id, 185, nullptr);
     if (!peripheral) {
         std::fprintf(stderr, "sim gateway: %s\n", peripheral.error().message().c_str()); // NOLINT
         return 2;
     }
     std::fprintf(stdout, "PORT %u\n", static_cast<unsigned>(peripheral->port())); // NOLINT
     (void)std::fflush(stdout);
-    auto conn = peripheral->accept();
-    if (!conn) {
-        return 2;
-    }
-    const ConnId cid = "sim";
-    std::deque<Action> todo;
-    const auto take = [&todo](Actions a) {
-        for (Action& x : a) {
-            todo.push_back(std::move(x));
+    // A connection that writes nothing is a scan probe (link/sim.hpp: what
+    // "is it advertising?" looks like on the simulated link): keep accepting.
+    for (int conn_no = 0;; ++conn_no) {
+        auto conn = peripheral->accept();
+        if (!conn) {
+            return 2;
         }
-    };
-    take(agent.on_connected(cid, now()));
-    bool connected = true;
-    while (connected) {
-        // Carry out the agent's actions; the fake NetworkManager answers at once.
-        while (!todo.empty()) {
-            Action a = std::move(todo.front());
-            todo.pop_front();
-            if (auto* n = std::get_if<Notify>(&a)) {
-                (void)(*conn)->notify(n->chunk);
-            } else if (std::holds_alternative<Disconnect>(a)) {
-                connected = false;
-            } else if (std::holds_alternative<RequestScan>(a)) {
-                take(agent.on_scan_result(std::vector<Network>{{"StMarys-Devices", 84, Security::Wpa2},
-                                                               {"StMarys-Guest", 40, Security::Open}},
-                                          now()));
-            } else if (auto* w = std::get_if<ApplyWifi>(&a)) {
-                WifiOutcome o;
-                o.ok = w->creds.psk == right_psk;
-                if (o.ok) {
-                    o.ip = "192.168.50.23";
-                    o.gateway = "192.168.50.1";
-                    o.gateway_reachable = true;
-                    o.connection_uuid = "sim-uuid";
-                } else {
-                    o.reason = FailureReason::WrongPassword;
-                }
-                take(agent.on_wifi_result(o, now()));
+        const ConnId cid = "sim-" + std::to_string(conn_no);
+        bool wrote = false;
+        std::deque<Action> todo;
+        const auto take = [&todo](Actions a) {
+            for (Action& x : a) {
+                todo.push_back(std::move(x));
             }
+        };
+        take(agent.on_connected(cid, now()));
+        bool connected = true;
+        while (connected) {
+            // Carry out the agent's actions; the fake NetworkManager answers at once.
+            while (!todo.empty()) {
+                Action a = std::move(todo.front());
+                todo.pop_front();
+                if (auto* n = std::get_if<Notify>(&a)) {
+                    (void)(*conn)->notify(n->chunk);
+                } else if (std::holds_alternative<Disconnect>(a)) {
+                    connected = false;
+                } else if (std::holds_alternative<RequestScan>(a)) {
+                    take(agent.on_scan_result(std::vector<Network>{{"StMarys-Devices", 84, Security::Wpa2},
+                                                                   {"StMarys-Guest", 40, Security::Open}},
+                                              now()));
+                } else if (auto* w = std::get_if<ApplyWifi>(&a)) {
+                    WifiOutcome o;
+                    o.ok = w->creds.psk == right_psk;
+                    if (o.ok) {
+                        o.ip = "192.168.50.23";
+                        o.gateway = "192.168.50.1";
+                        o.gateway_reachable = true;
+                        o.connection_uuid = "sim-uuid";
+                    } else {
+                        o.reason = FailureReason::WrongPassword;
+                    }
+                    take(agent.on_wifi_result(o, now()));
+                }
+            }
+            if (!connected) {
+                break;
+            }
+            auto chunk = (*conn)->next_write();
+            if (!chunk || !chunk->has_value()) {
+                take(agent.on_disconnected(cid, now()));
+                connected = false;
+                continue;
+            }
+            mono += 10;
+            wrote = true;
+            auto w = agent.on_write(cid, **chunk, (*conn)->mtu(), now());
+            take(std::move(w.actions));
         }
-        if (!connected) {
+        if (wrote) {
             break;
         }
-        auto chunk = (*conn)->next_write();
-        if (!chunk || !chunk->has_value()) {
-            take(agent.on_disconnected(cid, now()));
-            connected = false;
-            continue;
-        }
-        mono += 10;
-        auto w = agent.on_write(cid, **chunk, (*conn)->mtu(), now());
-        take(std::move(w.actions));
     }
     // The agent decides provisioning synchronously when the session ends; the
     // actions still queued (Bluetooth off, publish) need no radio here.
@@ -132,8 +147,13 @@ int main(int argc, char** argv) {
     const std::span<char*> args(argv, static_cast<std::size_t>(argc)); // C-interop: argv has argc entries
 #pragma clang unsafe_buffer_usage end
     std::string_view code = "4821390756";
-    if (args.size() == 3 && std::string_view(args[1]) == "--code") {
-        code = args[2];
+    std::string_view identity;
+    for (std::size_t i = 1; i + 1 < args.size(); i += 2) {
+        if (std::string_view(args[i]) == "--code") {
+            code = args[i + 1];
+        } else if (std::string_view(args[i]) == "--identity") {
+            identity = args[i + 1];
+        }
     }
-    return serve(code);
+    return serve(code, identity);
 }

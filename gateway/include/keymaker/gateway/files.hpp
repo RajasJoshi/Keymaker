@@ -55,7 +55,7 @@ Result<std::shared_ptr<const device::DeviceIdentity>> load_identity(const std::f
 
 /// The status file for the gateway application (/run/keymaker/state.json,
 /// ARCHITECTURE §3.2), as JSON bytes.
-Bytes status_json(LifecycleState state, std::string_view device_id, bool session_active,
+Bytes status_json(LifecycleState state, std::string_view device_id, bool session_active, bool setup_window_open,
                   const std::optional<ResultBody>& last_result);
 
 } // namespace keymaker::gateway

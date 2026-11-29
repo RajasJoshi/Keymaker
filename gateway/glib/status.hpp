@@ -28,6 +28,8 @@ class StatusEvents {
 
     /// An authorised caller asked for Reset() (already checked).
     virtual void on_reset_requested() = 0;
+    /// An authorised caller asked for OpenSetupWindow() (already checked).
+    virtual void on_open_window_requested() = 0;
 };
 
 class StatusService {
@@ -51,7 +53,7 @@ class StatusService {
     std::unique_ptr<Impl> impl_;
 };
 
-/// True if `uid` may call Reset(): root or a member of keymaker-admin. The
+/// True if `uid` may call Reset() or OpenSetupWindow(): root or a member of keymaker-admin. The
 /// D-Bus policy already limits who can call; this is the agent's own check.
 bool may_reset(std::uint32_t uid);
 

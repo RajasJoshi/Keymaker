@@ -38,7 +38,9 @@ Code snippets are copied from the source and shortened where marked `…`.
 ```
 core/   keymaker_core   protocol + security logic. No radio, no files, no sockets, no clock.
 link/   keymaker_link   moves bytes: transport interface + simulated BLE over localhost TCP
-tests/  GoogleTest suite (55 tests) + independent Python reference (tests/vectors/)
+gateway/ keymaker_gateway + keymaker-gateway: the gateway agent (Stage 3, section 20)
+cli/    keymaker_cli + keymaker: the configurator (Stage 4, section 21)
+tests/  GoogleTest suite (102 tests) + independent Python reference (tests/vectors/)
 fuzz/   8 libFuzzer targets + seed generator + smoke runner
 cmake/  warnings, hardening, sanitizers, clang-tidy wiring
 ```
@@ -992,7 +994,7 @@ re-runs the certificate check and the signature check offline. Stage 5's
 
 `request_set_wifi()` validates the credentials, refuses enterprise and WEP,
 builds the JSON in a `SecureBytes` (wiped when it goes out of scope), and seals
-it. `request_scan()` / `request_finish()` seal the simple messages. All of them
+it. `request_scan()` / `request_get_result()` / `request_finish()` seal the simple messages. All of them
 fail with a `State` error before `auth_ok`.
 
 ---
@@ -1600,11 +1602,12 @@ bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) overri
   (PROTOCOL §2.3). `allow_pairing()` refuses it at pairing; `on_write()` from
   it returns `accepted = false`; `info()` answers it with `"state":"busy"`.
 * **Advertising** is switched off when a session starts and back on when it
-  ends without provisioning, so other configurators do not even find a busy
-  gateway.
+  ends without provisioning (if the setup window is still open), so other
+  configurators do not even find a busy gateway.
 * **Requests.** `scan` → `RequestScan`; `set_wifi` → `status: connecting`, then
   `ApplyWifi` with the credentials *moved* out of the request, so the agent
-  keeps no copy of the password; `finish` → `bye`, then the session ends. A
+  keeps no copy of the password; `get_result` → the last result, re-signed;
+  `finish` → `bye`, then the session ends (and commits, see below). A
   second request while one is pending gets `bad_request` (PROTOCOL §7.5).
   Enterprise and WEP get a signed `unsupported_security` straight away.
 * **Results.** NetworkManager's answer arrives as a `WifiOutcome`; the agent
@@ -1612,23 +1615,45 @@ bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) overri
   which is `CLOCK_BOOTTIME`) and has the session sign it. A timeout (45 s) is
   produced by the agent itself, with `CancelWifi`, so a stuck NetworkManager
   cannot leave the technician waiting.
-* **Provisioned only after a sent success.** `success_sent` is set only when
-  `send(reply_result(...))` returned true, and only for the *last* result: a
-  failed retry after a success clears it. `end_session()` then decides:
+* **Commit only on `finish` (Stage 4, PROTOCOL §7.4).** `success_sent` is set
+  only when `send(reply_result(...))` returned true, and only for the *last*
+  result: a failed retry after a success clears it. `get_result` sets it too,
+  for the pending connection, when it re-sends a successful result after a
+  reconnect. `finish` calls `end_session(..., commit = true)`, which commits
+  only if `success_sent`:
 
   ```cpp
-  if (provisioned) { state_.connection_uuid = …; state_.country = …; become_provisioned(out); }
-  else if (state_.state == LifecycleState::Unprovisioned) out.emplace_back(SetAdvertising{.on = true});
+  if (commit && success) { state_.connection_uuid = …; state_.country = …; become_provisioned(out); return; }
+  if (success && uuid)   { pending_ = PendingJoin{uuid, country, now + failsafe}; state_.pending_uuid = uuid; }
   ```
 
-  `become_provisioned` persists the state, then turns advertising and the
-  adapter off.
+  A session that ends any other way after a success leaves a **pending**
+  join: the connection stays, `pending_uuid` is persisted, advertising
+  resumes. `on_timer` rolls it back (`DeleteWifi`, `rolled_back` in the
+  journal) when the 5-minute fail-safe ends with no session running, and
+  `start()` deletes a persisted `pending_uuid` (a reboot during the
+  fail-safe). A new `set_wifi` drops the pending join: the NetworkManager
+  adapter removes Keymaker's previous attempt before joining.
+* **`get_result` (PROTOCOL §7.6).** The agent keeps `last_sent_result_` (the
+  last result sent since boot or reset, not the persisted `last_result`) and
+  answers `get_result` with `reply_result(*last_sent_result_)`: the same body
+  bytes, signed under the new session's transcript hash. Without one it sends
+  the in-record error `no_result`, which leaves the session open on both
+  sides.
+* **Setup window (PROTOCOL §2.1).** `window_open_` and `window_until_ms_`.
+  `start()` (unprovisioned), `reset()` and `open_setup_window()` open it:
+  Bluetooth on, advertising on. `window_end_ms()` is the later of the window's
+  own end and a pending fail-safe. `on_timer` closes it only when no session
+  runs (`end_session` repeats the check when a session ends), turning
+  advertising and Bluetooth off; `allow_pairing()` and `on_connected()`
+  refuse everything while it is closed. `open_setup_window()` does nothing
+  once provisioned: only `reset()` returns a gateway to setup.
 * **Offline.** In `provisioned`, `on_connectivity(false)` records when the
   connection went down; `on_timer` moves to `offline` after the retry window;
   `on_connectivity(true)` moves back.
-* **Reset** ends any session, asks for Keymaker's connection to be deleted,
-  clears the state, keeps the attempt counter (GATEWAY.md §14 Q5) and turns
-  Bluetooth and advertising back on.
+* **Reset** ends any session, asks for Keymaker's connection (and a pending
+  one) to be deleted, clears the state, keeps the attempt counter (GATEWAY.md
+  §14 Q5) and opens the setup window: Bluetooth and advertising back on.
 * **Start** fails if the state file is damaged: the daemon exits instead of
   guessing "unprovisioned" and advertising on a provisioned gateway.
 
@@ -1746,3 +1771,39 @@ bond behind, because BlueZ refuses `RemoveDevice` once the adapter is off. So
 `set_powered(false)` now stops advertising at once and, 1.5 s later
 (`kPowerOffDelayMs`), unregisters the GATT application, removes every device
 and only then powers off; a reset during the delay cancels it.
+
+## 21. The configurator (Stage 4)
+
+Full design: `docs/CONFIGURATOR.md`. The parts, in the order a job uses them:
+
+* **`Radio` / `Connection`** (`cli/include/keymaker/cli/radio.hpp`): find a
+  gateway by ID, connect and pair, move chunks, read INFO. `SimRadio` wraps
+  the simulated link; a "scan" there is a connection that writes nothing, so
+  the simulated gateways treat such connections as probes. `BluezRadio`
+  (`cli/bluez/bluez_radio.cpp`) is the real one: a private D-Bus connection
+  and `GMainContext`, every call asynchronous (bluetoothd calls our agent
+  during `Pair`), and an agent that accepts Just Works only for the gateway
+  being provisioned.
+* **`Engine`** (`cli/src/engine.cpp`): `run()` is five steps, each a small
+  function: `find`, `open_session` (connect, INFO `busy` check, handshake
+  through `ConfiguratorSession`), `pick_network`, `join` (password,
+  `set_wifi`, signed result, retry loop), and `Session::finish` (wait for
+  `bye`). Without `bye`, `confirm_after_lost_link` reconnects: a gateway
+  still advertising gets `get_result` and `finish`; one that is gone most
+  likely committed (success, not confirmed). Core errors become catalogue
+  codes in `from_error` / `from_device_error`; the engine adds no protocol
+  logic of its own.
+* **Catalogue** (`cli/src/catalogue.cpp`): one table of code → text, plus
+  receipts written with `O_EXCL` so none is ever overwritten.
+* **`main.cpp`**: `WizardUi` (prompts, no echo for the label and passwords)
+  and `JsonUi` (JSON Lines; answer lines are wiped after parsing, and
+  `take_secret` moves a password out of the parsed JSON and wipes the JSON's
+  copy). Neither has an argument that could carry a secret.
+* **Factory** (`core/src/factory.cpp`): `SetupCode::random()` draws digits
+  by rejection sampling (bytes below 250, mod 10, so every digit is
+  uniform). `personalize()` generates the key, issues the certificate (the
+  subject is built as its own `X509_NAME` because OpenSSL 4 returns the
+  certificate's name as `const`), derives the record with scrypt, and writes
+  the key PEM through OpenSSL's secure heap (`BIO_s_secmem`), which is
+  cleared on free. `CaSigner::from_pem` refuses a non-CA certificate and a
+  key that does not match it.

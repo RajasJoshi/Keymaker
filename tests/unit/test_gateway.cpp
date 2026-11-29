@@ -221,15 +221,173 @@ TEST(Gateway, FullProvisioningEndsProvisionedWithBluetoothOff) {
     EXPECT_FALSE(b.agent.allow_pairing(kB)) << "no more pairing once provisioned";
 }
 
-TEST(Gateway, DisconnectAfterASuccessfulResultStillProvisions) {
+// ------------------------------------------------------------------ commit on finish (PROTOCOL §7.4, §7.6)
+
+TEST(Gateway, LinkLostBeforeFinishKeepsTheConnectionThenRollsBack) {
     Bench b;
     (void)b.start();
     ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
     (void)b.set_wifi(kPsk);
     (void)b.wifi_answer(true);
-    const Actions a = b.agent.on_disconnected(kA, b.now); // walked away before finish
+    Actions a = b.agent.on_disconnected(kA, b.now); // link lost before finish
+    EXPECT_EQ(b.store.state.state, LifecycleState::Unprovisioned) << "not committed without finish";
+    EXPECT_EQ(b.store.state.pending_uuid, std::optional<std::string>("uuid-1"));
+    EXPECT_FALSE(has<DeleteWifi>(a)) << "the joined connection stays up during the fail-safe";
+    EXPECT_EQ(advertising(a), std::optional<bool>(true)) << "the configurator must be able to come back";
+    EXPECT_EQ(b.agent.next_deadline_ms(), std::optional<std::uint64_t>(b.now.mono_ms + Config{}.failsafe_ms));
+
+    b.advance_ms(Config{}.failsafe_ms);
+    a = b.agent.on_timer(b.now);
+    ASSERT_EQ(all_of<DeleteWifi>(a).size(), 1U);
+    EXPECT_EQ(all_of<DeleteWifi>(a).at(0).connection_uuid, "uuid-1");
+    EXPECT_EQ(b.store.state.pending_uuid, std::nullopt);
+    EXPECT_EQ(b.store.state.state, LifecycleState::Unprovisioned);
+    EXPECT_EQ(b.agent.status().last_result, std::nullopt) << "no success shown for a rolled-back network";
+    EXPECT_EQ(all_of<Publish>(a).back().status.last_result, std::nullopt);
+}
+
+TEST(Gateway, ReconnectGetResultAndFinishCommitsThePendingConnection) {
+    Bench b;
+    (void)b.start();
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    (void)b.set_wifi(kPsk);
+    (void)b.wifi_answer(true);
+    (void)b.agent.on_disconnected(kA, b.now);
+    b.advance_ms(60'000);
+
+    // A new session, authenticated again: get_result returns the same body,
+    // signed under the new transcript hash.
+    b.rx.reset();
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    auto evs = b.deliver(b.write(kA, b.cfg->request_get_result().value()));
+    const auto& again = ev<configurator::ResultEvent>(evs.at(0)).result;
+    EXPECT_TRUE(again.body.ok);
+    EXPECT_EQ(again.body.uptime_s, 1U) << "the original body, not a new one";
+    EXPECT_TRUE(configurator::verify_receipt(anchor(), again.cert_der, again.transcript_hash, again.body_bytes,
+                                             again.sig_der, "3F9A2C", kNow)
+                    .has_value());
+
+    const Actions a = b.write(kA, b.cfg->request_finish().value());
+    EXPECT_TRUE(std::holds_alternative<configurator::ByeEvent>(b.deliver(a).at(0).value()));
     EXPECT_EQ(b.store.state.state, LifecycleState::Provisioned);
+    EXPECT_EQ(b.store.state.connection_uuid, std::optional<std::string>("uuid-1"));
+    EXPECT_EQ(b.store.state.country, std::optional<std::string>("GB"));
+    EXPECT_EQ(b.store.state.pending_uuid, std::nullopt);
+    EXPECT_FALSE(has<DeleteWifi>(a));
     EXPECT_FALSE(all_of<SetBluetooth>(a).back().on);
+}
+
+TEST(Gateway, FinishWithoutFetchingTheResultDoesNotCommit) {
+    Bench b;
+    (void)b.start();
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    (void)b.set_wifi(kPsk);
+    (void)b.wifi_answer(true);
+    (void)b.agent.on_disconnected(kA, b.now);
+    b.rx.reset();
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    (void)b.write(kA, b.cfg->request_finish().value()); // acknowledges nothing it verified
+    EXPECT_EQ(b.store.state.state, LifecycleState::Unprovisioned);
+    EXPECT_EQ(b.store.state.pending_uuid, std::optional<std::string>("uuid-1")) << "still pending";
+}
+
+TEST(Gateway, GetResultWithoutAResultAnswersNoResultAndKeepsTheSession) {
+    Bench b;
+    (void)b.start();
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    auto evs = b.deliver(b.write(kA, b.cfg->request_get_result().value()));
+    EXPECT_EQ(ev<configurator::DeviceErrorEvent>(evs.at(0)).code, "no_result");
+    EXPECT_TRUE(b.cfg->is_authenticated()) << "no_result leaves the session open";
+    EXPECT_TRUE(b.agent.status().session_active);
+}
+
+TEST(Gateway, RebootDuringTheFailSafeRollsBack) {
+    Bench b;
+    b.store.state.pending_uuid = "uuid-9";
+    b.store.state.last_result = ResultBody{};
+    const Actions a = b.start();
+    ASSERT_EQ(all_of<DeleteWifi>(a).size(), 1U);
+    EXPECT_EQ(all_of<DeleteWifi>(a).at(0).connection_uuid, "uuid-9");
+    EXPECT_EQ(b.store.state.pending_uuid, std::nullopt);
+    EXPECT_EQ(b.store.state.last_result, std::nullopt);
+}
+
+TEST(Gateway, ANewSetWifiReplacesThePendingConnection) {
+    Bench b;
+    (void)b.start();
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    (void)b.set_wifi(kPsk);
+    (void)b.wifi_answer(true);
+    (void)b.agent.on_disconnected(kA, b.now);
+    b.rx.reset();
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    (void)b.set_wifi(kPsk);
+    EXPECT_EQ(b.store.state.pending_uuid, std::nullopt) << "the adapter replaces the old attempt";
+    (void)b.wifi_answer(true);
+    const Actions a = b.write(kA, b.cfg->request_finish().value());
+    EXPECT_EQ(b.store.state.state, LifecycleState::Provisioned);
+    EXPECT_FALSE(has<DeleteWifi>(a));
+}
+
+// ------------------------------------------------------------------ setup window (PROTOCOL §2.1)
+
+TEST(Gateway, SetupWindowClosesAfter15MinutesAndBluetoothGoesOff) {
+    Bench b;
+    (void)b.start();
+    EXPECT_TRUE(b.agent.status().setup_window_open);
+    EXPECT_EQ(b.agent.next_deadline_ms(), std::optional<std::uint64_t>(b.now.mono_ms + Config{}.setup_window_ms));
+    b.advance_ms(Config{}.setup_window_ms);
+    const Actions a = b.agent.on_timer(b.now);
+    EXPECT_EQ(advertising(a), std::optional<bool>(false));
+    EXPECT_FALSE(all_of<SetBluetooth>(a).back().on);
+    EXPECT_FALSE(b.agent.status().setup_window_open);
+    EXPECT_FALSE(b.agent.allow_pairing(kA));
+    EXPECT_TRUE(disconnects(b.agent.on_connected(kA, b.now), kA)) << "no sessions while the window is closed";
+}
+
+TEST(Gateway, ASessionIsNotCutShortWhenTheWindowExpires) {
+    Bench b;
+    (void)b.start();
+    b.advance_ms(Config{}.setup_window_ms - 10'000);
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    b.advance_ms(20'000);
+    EXPECT_FALSE(disconnects(b.agent.on_timer(b.now), kA));
+    EXPECT_TRUE(b.agent.status().setup_window_open);
+    const Actions a = b.agent.on_disconnected(kA, b.now);
+    EXPECT_FALSE(b.agent.status().setup_window_open) << "the window closes when the session ends";
+    EXPECT_FALSE(all_of<SetBluetooth>(a).back().on);
+}
+
+TEST(Gateway, OpenSetupWindowReopensAnUnprovisionedGatewayOnly) {
+    Bench b;
+    (void)b.start();
+    b.advance_ms(Config{}.setup_window_ms);
+    (void)b.agent.on_timer(b.now);
+    ASSERT_FALSE(b.agent.status().setup_window_open);
+    Actions a = b.agent.open_setup_window(b.now);
+    EXPECT_TRUE(all_of<SetBluetooth>(a).back().on);
+    EXPECT_EQ(advertising(a), std::optional<bool>(true));
+    EXPECT_TRUE(b.agent.status().setup_window_open);
+
+    Bench p;
+    p.store.state.state = LifecycleState::Provisioned;
+    (void)p.start();
+    a = p.agent.open_setup_window(p.now);
+    EXPECT_FALSE(has<SetBluetooth>(a)) << "a provisioned gateway returns to setup only through reset";
+    EXPECT_FALSE(p.agent.status().setup_window_open);
+}
+
+TEST(Gateway, APendingResultKeepsTheWindowOpenUntilItsFailSafeEnds) {
+    Bench b;
+    (void)b.start();
+    b.advance_ms(Config{}.setup_window_ms - 60'000); // one minute of window left
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    (void)b.set_wifi(kPsk);
+    (void)b.wifi_answer(true);
+    (void)b.agent.on_disconnected(kA, b.now);
+    b.advance_ms(120'000); // past the window, inside the fail-safe
+    EXPECT_FALSE(has<SetBluetooth>(b.agent.on_timer(b.now)));
+    EXPECT_TRUE(b.agent.status().setup_window_open);
 }
 
 TEST(Gateway, AFailedRetryAfterASuccessDoesNotProvision) {
@@ -250,7 +408,8 @@ TEST(Gateway, StartWhenProvisionedKeepsBluetoothOffAndReappliesTheCountry) {
     b.store.state = PersistentState{.state = LifecycleState::Provisioned,
                                     .connection_uuid = "uuid-1",
                                     .country = "GB",
-                                    .last_result = std::nullopt};
+                                    .last_result = std::nullopt,
+                                    .pending_uuid = std::nullopt};
     const Actions a = b.start();
     EXPECT_EQ(all_of<SetCountry>(a).at(0).country, "GB");
     EXPECT_FALSE(all_of<SetBluetooth>(a).at(0).on);

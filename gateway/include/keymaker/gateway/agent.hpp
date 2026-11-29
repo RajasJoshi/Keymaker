@@ -42,6 +42,10 @@ struct Config {
     std::uint64_t session_ms = 600'000;
     std::uint64_t wifi_connect_ms = 45'000;
     std::uint64_t retry_window_ms = 24ULL * 3600 * 1000;
+    /// PROTOCOL §2.1: how long setup is accepted after boot, reset or a local request.
+    std::uint64_t setup_window_ms = 15ULL * 60 * 1000;
+    /// PROTOCOL §7.4: how long a joined network waits for `finish` before rollback.
+    std::uint64_t failsafe_ms = 5ULL * 60 * 1000;
 };
 
 /// Snapshot for the status interface (ARCHITECTURE §3.2). No secrets.
@@ -49,6 +53,7 @@ struct StatusSnapshot {
     LifecycleState state = LifecycleState::Unprovisioned;
     std::string device_id;
     bool session_active = false;
+    bool setup_window_open = false; // PROTOCOL §2.1
     std::optional<ResultBody> last_result;
 
     bool operator==(const StatusSnapshot&) const = default;
@@ -130,8 +135,8 @@ class Agent {
     /// state file is damaged (fail closed: no advertising).
     Result<Actions> start(Clock now);
 
-    /// Pairing is allowed only while unprovisioned and only for the central
-    /// in session (or any central when there is no session).
+    /// Pairing is allowed only while unprovisioned with the setup window open,
+    /// and only for the central in session (or any central when there is none).
     [[nodiscard]] bool allow_pairing(const ConnId& conn) const;
     Actions on_connected(const ConnId& conn, Clock now);
     Actions on_disconnected(const ConnId& conn, Clock now);
@@ -147,8 +152,12 @@ class Agent {
     Actions on_timer(Clock now);
     [[nodiscard]] std::optional<std::uint64_t> next_deadline_ms() const;
 
-    /// Back to unprovisioned (PROTOCOL §9). Keeps the identity and the attempt counter.
+    /// Back to unprovisioned (PROTOCOL §9). Keeps the identity and the attempt
+    /// counter, and opens the setup window.
     Actions reset(Clock now);
+    /// Open the setup window (PROTOCOL §2.1) on a local request. Ignored once
+    /// provisioned: only reset() returns a gateway to setup.
+    Actions open_setup_window(Clock now);
 
     [[nodiscard]] StatusSnapshot status() const;
     /// The NetworkManager connection Keymaker owns, once provisioned.
@@ -168,10 +177,18 @@ class Agent {
         std::string wifi_ssid;
         std::optional<std::string> wifi_country;
         std::uint64_t wifi_deadline_ms = 0;
-        // The last set_wifi succeeded and its signed result was sent: the
-        // gateway becomes provisioned when the session ends.
+        // The last result sent in this session (from set_wifi or get_result)
+        // was a success: `finish` commits it (PROTOCOL §7.4).
         bool success_sent = false;
         std::optional<std::string> success_uuid;
+        std::optional<std::string> success_country;
+    };
+    /// A success that was sent but never acknowledged with `finish` (PROTOCOL
+    /// §7.4): the connection stays up until the fail-safe, then rolls back.
+    struct PendingJoin {
+        std::string uuid;
+        std::optional<std::string> country;
+        std::uint64_t deadline_ms = 0;
     };
 
     /// Chunk and notify a message to the session's central. Returns false (and
@@ -180,7 +197,13 @@ class Agent {
     void handle_events(std::vector<device::DeviceEvent> events, Clock now, Actions& out);
     void handle_request(device::Request& req, Clock now, Actions& out);
     void finish_wifi(const WifiOutcome& outcome, Clock now, Actions& out);
-    void end_session(const std::string& reason, Actions& out, bool disconnect);
+    void end_session(const std::string& reason, Actions& out, bool disconnect, bool commit = false);
+    void open_window(Actions& out);
+    void close_window(Actions& out);
+    void roll_back(const std::string& why, Actions& out);
+    /// When the setup window closes at the earliest: its own end, or the end
+    /// of a pending fail-safe, whichever is later.
+    [[nodiscard]] std::uint64_t window_end_ms() const;
     void become_provisioned(Actions& out);
     void set_state(LifecycleState st, Actions& out);
     void persist(Actions& out);
@@ -194,6 +217,12 @@ class Agent {
     std::optional<Session> session_;
     std::optional<std::uint64_t> down_since_ms_;
     bool started_ = false;
+    std::uint64_t now_ms_ = 0; // the latest clock seen, for helpers without a Clock
+    bool window_open_ = false;
+    std::uint64_t window_until_ms_ = 0;
+    std::optional<PendingJoin> pending_;
+    /// The last result sent since boot or reset, for get_result (PROTOCOL §7.6).
+    std::optional<ResultBody> last_sent_result_;
 };
 
 } // namespace keymaker::gateway

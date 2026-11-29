@@ -21,7 +21,9 @@ namespace {
 
 struct Events final : StatusEvents {
     int resets = 0;
+    int opens = 0;
     void on_reset_requested() override { ++resets; }
+    void on_open_window_requested() override { ++opens; }
 };
 
 /// The service handles calls on this thread's main context, so the client
@@ -96,6 +98,7 @@ TEST(GatewayDbus, StatusPropertiesStateFileAndResetPermission) {
     svc->publish(StatusSnapshot{.state = LifecycleState::Unprovisioned,
                                 .device_id = "3F9A2C",
                                 .session_active = true,
+                                .setup_window_open = true,
                                 .last_result = std::nullopt});
     wait_for_name(client.get());
 
@@ -110,6 +113,9 @@ TEST(GatewayDbus, StatusPropertiesStateFileAndResetPermission) {
     EXPECT_TRUE(g_variant_lookup(props.get(), "State", "&s", &state));
     EXPECT_TRUE(g_variant_lookup(props.get(), "DeviceId", "&s", &id));
     EXPECT_TRUE(g_variant_lookup(props.get(), "SessionActive", "b", &active));
+    gboolean window = FALSE;
+    EXPECT_TRUE(g_variant_lookup(props.get(), "SetupWindowOpen", "b", &window));
+    EXPECT_EQ(window, TRUE);
     EXPECT_STREQ(state, "unprovisioned");
     EXPECT_STREQ(id, "3F9A2C");
     EXPECT_EQ(active, TRUE);
@@ -132,6 +138,15 @@ TEST(GatewayDbus, StatusPropertiesStateFileAndResetPermission) {
         const CharPtr remote(g_dbus_error_get_remote_error(reset.error.get()));
         EXPECT_STREQ(remote.get(), "org.freedesktop.DBus.Error.AccessDenied");
         EXPECT_EQ(events.resets, 0) << "an unauthorised caller must not reset the gateway";
+    }
+    // OpenSetupWindow(): privileged in the same way.
+    const Reply open = call(client.get(), kStatusInterface, "OpenSetupWindow", nullptr);
+    if (::getuid() == 0) {
+        EXPECT_TRUE(open.value) << message(open.error.get());
+        EXPECT_EQ(events.opens, 1);
+    } else {
+        ASSERT_FALSE(open.value);
+        EXPECT_EQ(events.opens, 0) << "an unauthorised caller must not reopen setup";
     }
     // A second agent cannot take the name: create() fails, so the process
     // exits and systemd retries, instead of running without its status service.

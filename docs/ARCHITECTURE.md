@@ -67,6 +67,10 @@ flowchart TB
 
 ### 2.1 Provisioning engine (Stage 4)
 
+Implemented in `cli/` (Stage 4); how it is built, the final event and answer
+names, exit codes and tests: `docs/CONFIGURATOR.md`.
+
+
 A library inside the `keymaker` package that runs one complete job against one
 gateway: scan, connect, pair, handshake, network choice, `set_wifi`, signed
 result, finish. It wraps `ConfiguratorSession` and a `CentralLink`, owns the
@@ -201,7 +205,9 @@ a real product would use a reverse domain it owns.
 | `LastResult` | property, dictionary | the fields of the last signed result body (PROTOCOL §7.3): `ok`, `ssid`, `ip`, `reason`, … |
 | `Version` | property, string | agent version |
 | `PropertiesChanged` | signal (standard) | sent whenever any property changes |
-| `Reset()` | method | the same as `keymaker-gateway reset`: deletes the Wi-Fi profile Keymaker created and the provisioning state, keeps the device identity, and goes back to `unprovisioned` |
+| `SetupWindowOpen` | property, boolean | the setup window is open (PROTOCOL §2.1): the gateway is advertising and accepts a configurator (Stage 4) |
+| `Reset()` | method | the same as `keymaker-gateway reset`: deletes the Wi-Fi profile Keymaker created and the provisioning state, keeps the device identity, goes back to `unprovisioned` and opens the setup window |
+| `OpenSetupWindow()` | method | opens the setup window for 15 minutes if the gateway is unprovisioned, the same as `keymaker-gateway open-window`; a button on a real product calls it (Stage 4). Privileged like `Reset()` |
 
 **State file.** `/run/keymaker/state.json`, replaced atomically on every
 change, for scripts and simple consumers:
@@ -226,7 +232,8 @@ shows every provisioning outcome.
 | The gateway application wants to … | It uses |
 |---|---|
 | start its main services once the gateway is online | the systemd target |
-| show "ready to set up" or "online" on an LED or screen | `State` and `SessionActive` over D-Bus, or the state file |
+| show "ready to set up" or "online" on an LED or screen | `State`, `SetupWindowOpen` and `SessionActive` over D-Bus, or the state file |
+| reopen setup from a physical button without wiping anything | `OpenSetupWindow()` |
 | handle a physical reset button | `Reset()` |
 | send a gateway back to provisioning after a site's Wi-Fi changed | `Reset()`, called by a local admin or a management service |
 | record the install in its own inventory | `LastResult` and `DeviceId` |
@@ -237,8 +244,9 @@ shows every provisioning outcome.
   password, the setup code, the SPAKE2+ record or the device key. The
   password lives only in NetworkManager's root-only connection file
   (PROVISIONING §2.7).
-* **`Reset()` is privileged.** It reopens BLE provisioning, after which anyone
-  holding the label can point the gateway at a network. The D-Bus policy
+* **`Reset()` and `OpenSetupWindow()` are privileged.** Both reopen BLE
+  provisioning, after which anyone holding the label can point an
+  unprovisioned gateway at a network. The D-Bus policy
   allows it only for root and members of the `keymaker-admin` group, and the
   agent checks the caller's user ID again itself. Reading the status is
   allowed for root and members of the `keymaker` group. The state file is
@@ -267,7 +275,7 @@ shows every provisioning outcome.
 | Stage | Adds |
 |---|---|
 | 3 | gateway agent split into library and daemon; D-Bus status interface with `Reset()`; state file; `keymaker-provisioned.target`; structured journal fields; `GATEWAY.md` documents all of it |
-| 4 | provisioning engine; message catalogue; CLI wizard (no-argument mode); JSON mode |
+| 4 | provisioning engine; message catalogue; CLI wizard (no-argument mode); JSON mode; gateway setup window (`SetupWindowOpen`, `OpenSetupWindow()`), commit on `finish` with rollback, `get_result` |
 | 5 | `--loop` in the wizard; site profiles, CSV export and `verify-receipts` through the same engine |
 | 6 | `.deb` contents: desktop launcher (`keymaker`); systemd units, D-Bus policy and the `keymaker` and `keymaker-admin` groups (`teton-gateway`) |
 | 7 | tests: an unprivileged caller cannot call `Reset()`; no secret appears in JSON mode, the state file, D-Bus or the journal |

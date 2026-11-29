@@ -4,13 +4,15 @@ find_package(Threads REQUIRED)
 add_executable(keymaker_tests
   unit/test_base64.cpp
   unit/test_e2e.cpp
+  unit/test_engine.cpp
+  unit/test_factory.cpp
   unit/test_gateway.cpp
   unit/test_gateway_files.cpp
   unit/test_spake2plus.cpp
   unit/test_session.cpp
   unit/test_vectors.cpp
 )
-target_link_libraries(keymaker_tests PRIVATE keymaker::core keymaker::link keymaker::gateway GTest::gtest_main
+target_link_libraries(keymaker_tests PRIVATE keymaker::core keymaker::link keymaker::gateway keymaker::cli GTest::gtest_main
                       nlohmann_json::nlohmann_json OpenSSL::Crypto Threads::Threads)
 target_compile_definitions(keymaker_tests PRIVATE KEYMAKER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 keymaker_apply_safety(keymaker_tests)
@@ -63,4 +65,13 @@ if(Python3_FOUND AND KEYMAKER_PY_CRYPTO EQUAL 0)
   set_tests_properties(Gateway.PythonConfiguratorOverSim PROPERTIES TIMEOUT 120)
 else()
   message(STATUS "python3 with cryptography not found: skipping Gateway.PythonConfiguratorOverSim")
+endif()
+
+# The keymaker binary end to end (Stage 4): JSON mode against the real agent,
+# factory personalize, no secrets in arguments or events (tests/cli/run_cli_e2e.py).
+if(TARGET keymaker AND Python3_FOUND)
+  add_test(NAME Cli.EndToEnd
+           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/cli/run_cli_e2e.py $<TARGET_FILE:keymaker>
+                   $<TARGET_FILE:keymaker_sim_gateway>)
+  set_tests_properties(Cli.EndToEnd PROPERTIES TIMEOUT 180)
 endif()

@@ -20,9 +20,9 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 
 | Package | Runs on | Purpose |
 |---|---|---|
-| `teton-gateway` | each Teton gateway (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager over GDBus / libnm), systemd service, status interface for the gateway's own application, common demo identity; `.deb` built by CI (stage 3, hardware test pending) |
-| `keymaker` | the provisioning device: technician laptop or Pi | now: `keymaker-provision`, the stage 3 test configurator (`.deb` built by CI); stage 4: guided command-line configurator (wizard, and a JSON mode for scripts and a later GUI) |
-| `keymaker-factory` | factory / demo setup | device keys + certificates, labels, site profiles |
+| `teton-gateway` | each Teton gateway (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager over GDBus / libnm), systemd service, status interface for the gateway's own application, common demo identity; `.deb` built by CI (stage 3, verified on two Pi 5s) |
+| `keymaker` | the provisioning device: technician laptop or Pi | `keymaker`: guided command-line configurator (wizard, JSON mode for scripts and a later GUI) and `keymaker factory personalize`; also `keymaker-provision`, the Python hardware-test client (`.deb` built by CI) |
+| (factory) | factory / demo setup | `keymaker factory personalize`: per-unit key, certificate, setup code, record and label; site profiles in stage 5 |
 
 > **Work in progress.** Built in stages; this README is completed in stage 8.
 
@@ -30,8 +30,8 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 |---|---|---|
 | 1 | Protocol spec, demo PKI, test vectors | ✅ |
 | 2 | C++23 protocol core, simulated BLE link, safety tooling, CI | ✅ |
-| 3 | Gateway agent (BlueZ, NetworkManager), `teton-gateway` + `keymaker` `.deb` + SBOMs | 🔧 built, awaiting the two-Pi hardware test |
-| 4 | Configurator CLI, factory personalisation | ⏳ |
+| 3 | Gateway agent (BlueZ, NetworkManager), `teton-gateway` + `keymaker` `.deb` + SBOMs | ✅ (verified on two Pi 5s) |
+| 4 | Configurator CLI (wizard, JSON mode), factory personalisation, setup window and commit on finish | ✅ (verified on two Pi 5s) |
 | 5 | CLI site profiles, CSV export, receipt verification, batch `--loop` | ⏳ |
 | 6 | `.deb` packaging + release workflow (amd64 + arm64, SBOM) | ⏳ |
 | 7 | Security / failure tests, evidence | ⏳ |
@@ -46,13 +46,14 @@ JSON mode ([`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)).
 core/      keymaker_core: protocol, SPAKE2+, crypto (OpenSSL 3/4), certificates, sessions
 link/      keymaker_link: transport interface + simulated BLE link (loopback TCP)
 gateway/   keymaker_gateway (agent core, no GLib) + keymaker-gateway daemon (glib/: BlueZ, NetworkManager, D-Bus)
+cli/       keymaker_cli (provisioning engine, message catalogue, receipts) + keymaker program (bluez/: BlueZ central)
 packaging/ systemd, sysusers, D-Bus policy, polkit rule, bluetoothd config, CPack (teton-gateway and keymaker .deb)
-tests/     GoogleTest suite, reference test vectors, certificate fixtures, hw/ (two-Pi BLE test tools)
+tests/     GoogleTest suite, reference test vectors, certificate fixtures, hw/ (two-Pi BLE test tools), cli/ (keymaker end to end)
 fuzz/      libFuzzer targets, seed generator, smoke runner
 cmake/     compiler warnings, hardening, sanitizers, clang-tidy
 scripts/   check-hardening.sh (verifies the hardening in a built binary), make-sbom.py (SPDX for each .deb)
 demo/pki/  demo root CA (public on purpose)
-docs/      PROTOCOL.md, PROVISIONING.md, GATEWAY.md, ARCHITECTURE.md, CODE_WALKTHROUGH.md, CODE_FLOW.md; assets/ (logo, header, social preview)
+docs/      PROTOCOL.md, PROVISIONING.md, GATEWAY.md, CONFIGURATOR.md, ARCHITECTURE.md, CODE_WALKTHROUGH.md, CODE_FLOW.md; assets/ (logo, header, social preview)
 ```
 
 ## Toolchain
@@ -106,7 +107,7 @@ python3 tests/vectors/generate.py --check              # reference vectors uncha
 cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset asan-ubsan
 cmake --preset tsan       && cmake --build --preset tsan       && ctest --preset tsan
 cmake --preset release    && cmake --build --preset release    && ctest --preset release
-scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway
+scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway build/release/cli/keymaker
 
 cmake --preset tidy -DBUILD_TESTING=OFF && cmake --build --preset tidy     # zero findings
 
@@ -133,6 +134,7 @@ appears in them.
 * Code walkthrough: [`docs/CODE_WALKTHROUGH.md`](docs/CODE_WALKTHROUGH.md)
 * Provisioning end to end, encryption, scaling: [`docs/PROVISIONING.md`](docs/PROVISIONING.md)
 * Gateway agent (design, files, privileges, packaging, two-Pi test): [`docs/GATEWAY.md`](docs/GATEWAY.md)
+* Configurator (`keymaker`: engine, JSON mode, BlueZ, factory): [`docs/CONFIGURATOR.md`](docs/CONFIGURATOR.md)
 * Front ends and integration with the gateway application: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
 * Demo keys (public on purpose): [`demo/pki/`](demo/pki/README.md)
 * Test vectors: [`tests/vectors/`](tests/vectors/README.md)

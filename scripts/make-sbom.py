@@ -24,7 +24,12 @@ import sys
 import uuid
 from pathlib import Path
 
-BUILD_INPUTS = ["nlohmann-json3-dev", "libssl-dev", "libglib2.0-dev", "libnm-dev", "libsystemd-dev"]
+# Development packages each binary package was compiled against (statically
+# used headers, plus the libraries behind its shared-library Depends).
+BUILD_INPUTS = {
+    "teton-gateway": ["nlohmann-json3-dev", "libssl-dev", "libglib2.0-dev", "libnm-dev", "libsystemd-dev"],
+    "keymaker": ["nlohmann-json3-dev", "libssl-dev", "libglib2.0-dev"],
+}
 
 
 def run(*cmd: str) -> str:
@@ -82,7 +87,7 @@ def main() -> int:
         packages.append(package(d, installed_version(d), "Runtime dependency (Depends)."))
         relationships.append({"spdxElementId": main_pkg["SPDXID"], "relationshipType": "DEPENDS_ON",
                               "relatedSpdxElement": spdx_id(d)})
-    for b in (BUILD_INPUTS if arch != "all" else []):
+    for b in (BUILD_INPUTS.get(name, []) if arch != "all" else []):
         packages.append(package(b, installed_version(b), "Build input (headers / compiled-in code)."))
         relationships.append({"spdxElementId": spdx_id(b), "relationshipType": "BUILD_DEPENDENCY_OF",
                               "relatedSpdxElement": main_pkg["SPDXID"]})

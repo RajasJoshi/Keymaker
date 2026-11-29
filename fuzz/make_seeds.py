@@ -90,6 +90,7 @@ SEEDS = {
     "fuzz_device_session": {
         "auth_then_set_wifi": b"\x01" + frames(set_wifi, js({"t": "status"}), js({"t": "finish"})),
         "auth_then_scan": b"\x01" + frames(js({"t": "scan"})),
+        "auth_then_get_result_finish": b"\x01" + frames(js({"t": "get_result"}), js({"t": "finish"})),
         "no_confirm_raw": b"\x02" + frames(bad_confirm),
         "raw_after_auth": b"\x03" + frames(ref_record("c2d_1", 1)),
     },
@@ -101,6 +102,7 @@ SEEDS = {
         "scan_networks": b"\x03" + frames(networks),
         "finish_bye": b"\x07" + frames(js({"t": "bye"})),
         "error": b"\x01" + frames(error),
+        "no_result": b"\x01" + frames(js({"t": "error", "code": "no_result"})),
     },
 }
 

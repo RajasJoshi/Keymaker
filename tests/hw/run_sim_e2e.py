@@ -40,7 +40,7 @@ def main() -> int:
             return 1
         args = argparse.Namespace(sim=int(line.split()[1]), label="TETON:1;ID=3F9A2C;CODE=4821390756;",
                                   ca=str(ROOT / "demo/pki/teton-demo-root-ca.crt"), ssid="StMarys-Devices",
-                                  security="wpa2", country="GB", hidden=False)
+                                  security="wpa2", country="GB", hidden=False, resume=False, no_finish=False)
         result = asyncio.run(provision.provision_sim(args, PSK, "wrong-password-1"))
         if not result.get("ok") or result.get("ip") != "192.168.50.23":
             print(f"unexpected result: {result}", file=sys.stderr)
