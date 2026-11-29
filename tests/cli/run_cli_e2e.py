@@ -20,7 +20,6 @@
 """
 import base64
 import csv
-import io
 import json
 import os
 import pathlib
@@ -231,7 +230,10 @@ def check_receipts(keymaker: str, tmp: str, receipts: pathlib.Path) -> None:
 
     sheet = pathlib.Path(tmp) / "site.csv"
     exp = run([keymaker, "export-csv", *common, "--out", str(sheet)])
-    rows = list(csv.DictReader(io.StringIO(sheet.read_text(newline=""), newline=""))) if sheet.exists() else []
+    rows = []
+    if sheet.exists():
+        with sheet.open(newline="") as f:  # Path.read_text(newline=) needs Python 3.13; CI has 3.12
+            rows = list(csv.DictReader(f))
     if exp.returncode != 1 or len(rows) != 3:
         raise Failed(f"export-csv: exit {exp.returncode}, {len(rows)} rows: {exp.stderr}")
     verified = {r["file"]: r["verified"] for r in rows}
