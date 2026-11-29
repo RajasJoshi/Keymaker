@@ -1,9 +1,10 @@
-// keymaker-gateway: the gateway agent daemon and its two client commands
+// keymaker-gateway: the gateway agent daemon and its client commands
 // (docs/GATEWAY.md §10).
 //
-//   keymaker-gateway run      the daemon (systemd starts it)
-//   keymaker-gateway status   print the state through the D-Bus service
-//   keymaker-gateway reset    back to unprovisioned (root or keymaker-admin)
+//   keymaker-gateway run          the daemon (systemd starts it)
+//   keymaker-gateway status       print the state through the D-Bus service
+//   keymaker-gateway reset        back to unprovisioned (root or keymaker-admin)
+//   keymaker-gateway open-window  open the setup window, PROTOCOL §2.1 (root or keymaker-admin)
 //
 // The daemon is glue: system events go into gateway::Agent, the Actions it
 // returns are carried out by the BlueZ, NetworkManager and status adapters.
@@ -127,6 +128,7 @@ class Daemon final : public BluezEvents, public NmEvents, public StatusEvents {
 
     // StatusEvents
     void on_reset_requested() override { run(agent_.reset(now())); }
+    void on_open_window_requested() override { run(agent_.open_setup_window(now())); }
 
   private:
     void perform(Notify& a) const { bluez_->notify(a.chunk); }
@@ -238,6 +240,16 @@ int run_daemon() {
             log("config_error", "retry_window_hours must be 1-8760; using the default 24");
         }
     }
+    if (const std::string minutes = setting("setup_window_minutes"); !minutes.empty()) {
+        std::uint64_t m = 0;
+        const char* const last = std::to_address(minutes.cend());
+        const auto [end, ec] = std::from_chars(minutes.data(), last, m);
+        if (ec == std::errc{} && end == last && m >= 1 && m <= 60) { // PROTOCOL §2.1
+            cfg.setup_window_ms = m * 60 * 1000;
+        } else {
+            log("config_error", "setup_window_minutes must be 1-60; using the default 15");
+        }
+    }
     FileAttemptStore attempts(state_dir / "attempts.json");
     FileStateStore store(state_dir / "state.json");
     Agent agent(*identity, attempts, store, boot_id(), cfg);
@@ -314,8 +326,10 @@ int run_daemon() {
     return lost.exit_code;
 }
 
-/// keymaker-gateway status / reset: clients of the daemon's D-Bus service.
-int run_client(bool reset) {
+/// keymaker-gateway status / reset / open-window: clients of the daemon's D-Bus service.
+enum class ClientCmd : std::uint8_t { Status, Reset, OpenWindow };
+
+int run_client(ClientCmd cmd) {
     GError* raw = nullptr;
     const ObjectPtr<GDBusConnection> bus(g_bus_get_sync(G_BUS_TYPE_SYSTEM, nullptr, &raw));
     if (!bus) {
@@ -323,18 +337,29 @@ int run_client(bool reset) {
         print_line(stderr, "keymaker-gateway: system bus: " + message(err.get()));
         return 1;
     }
+    const bool status = cmd == ClientCmd::Status;
+    const char* method = "GetAll";
+    if (cmd == ClientCmd::Reset) {
+        method = "Reset";
+    } else if (cmd == ClientCmd::OpenWindow) {
+        method = "OpenSetupWindow";
+    }
     const VariantPtr reply(g_dbus_connection_call_sync(
-        bus.get(), kStatusName, kStatusPath, reset ? kStatusInterface : "org.freedesktop.DBus.Properties",
-        reset ? "Reset" : "GetAll",
-        reset ? nullptr : g_variant_new("(s)", kStatusInterface), // NOLINT(cppcoreguidelines-pro-type-vararg)
+        bus.get(), kStatusName, kStatusPath, status ? "org.freedesktop.DBus.Properties" : kStatusInterface, method,
+        status ? g_variant_new("(s)", kStatusInterface) : nullptr, // NOLINT(cppcoreguidelines-pro-type-vararg)
         nullptr, G_DBUS_CALL_FLAGS_NONE, 10'000, nullptr, &raw));
     const ErrorPtr err(raw);
     if (!reply) {
         print_line(stderr, "keymaker-gateway: " + message(err.get()));
         return 1;
     }
-    if (reset) {
-        print_line(stdout, "Reset: the gateway is unprovisioned and advertising again.");
+    if (cmd == ClientCmd::Reset) {
+        print_line(stdout, "Reset: the gateway is unprovisioned and its setup window is open.");
+        return 0;
+    }
+    if (cmd == ClientCmd::OpenWindow) {
+        print_line(stdout,
+                   "If the gateway is unprovisioned, its setup window is now open (see status: SetupWindowOpen).");
         return 0;
     }
     const CharPtr text(g_variant_print(reply.get(), FALSE));
@@ -356,16 +381,21 @@ int main(int argc, char** argv) {
     if (cmd == "run") {
         return keymaker::gateway::glib::run_daemon();
     }
+    using keymaker::gateway::glib::ClientCmd;
     if (cmd == "status") {
-        return keymaker::gateway::glib::run_client(false);
+        return keymaker::gateway::glib::run_client(ClientCmd::Status);
     }
     if (cmd == "reset") {
-        return keymaker::gateway::glib::run_client(true);
+        return keymaker::gateway::glib::run_client(ClientCmd::Reset);
+    }
+    if (cmd == "open-window") {
+        return keymaker::gateway::glib::run_client(ClientCmd::OpenWindow);
     }
     if (cmd == "--version") {
         keymaker::gateway::glib::print_line(stdout, "keymaker-gateway " KEYMAKER_VERSION);
         return 0;
     }
-    keymaker::gateway::glib::print_line(stderr, "usage: keymaker-gateway [run | status | reset | --version]");
+    keymaker::gateway::glib::print_line(stderr,
+                                        "usage: keymaker-gateway [run | status | reset | open-window | --version]");
     return 2;
 }

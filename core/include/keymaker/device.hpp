@@ -2,7 +2,8 @@
 //
 // Feed each reassembled message to DeviceSession::handle(); it returns
 // DeviceEvents: messages to send, requests for the gateway to act on
-// (scan, join Wi-Fi, finish), or an instruction to close the connection.
+// (scan, join Wi-Fi, get the last result, finish), or an instruction to close
+// the connection.
 #pragma once
 
 #include "keymaker/bytes.hpp"
@@ -77,8 +78,11 @@ struct ScanRequest {};
 struct SetWifiRequest {
     WifiCredentials creds;
 };
+/// PROTOCOL §7.6: answer with reply_result() for the last result, or
+/// reply_error("no_result", ...) when there is none.
+struct GetResultRequest {};
 struct FinishRequest {};
-using Request = std::variant<ScanRequest, SetWifiRequest, FinishRequest>;
+using Request = std::variant<ScanRequest, SetWifiRequest, GetResultRequest, FinishRequest>;
 
 /// A complete message: chunk it and notify it on TX.
 struct SendEvent {
@@ -110,7 +114,8 @@ class DeviceSession {
 
     Result<Bytes> reply_networks(const std::vector<Network>& networks);
     Result<Bytes> reply_status(std::string_view state);
-    /// Final, signed answer to SetWifiRequest (PROTOCOL §7.3).
+    /// Final, signed answer to SetWifiRequest (PROTOCOL §7.3), and to
+    /// GetResultRequest (§7.6): signed under this session's transcript hash.
     Result<Bytes> reply_result(const ResultBody& body);
     /// Answer FinishRequest; the session is over afterwards.
     Result<Bytes> reply_bye();

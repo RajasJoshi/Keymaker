@@ -345,6 +345,9 @@ Result<Inner> parse_inner(ByteView data) {
         }
         return ResultMsg{.body = std::move(*body), .sig = std::move(*sig)};
     }
+    if (*t == "get_result") {
+        return GetResult{};
+    }
     if (*t == "finish") {
         return Finish{};
     }

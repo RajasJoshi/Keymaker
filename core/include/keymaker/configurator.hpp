@@ -94,6 +94,9 @@ class ConfiguratorSession {
     Result<Bytes> request_scan();
     /// Rejects malformed or unsupported credentials locally, so they are never sent.
     Result<Bytes> request_set_wifi(const WifiCredentials& creds);
+    /// PROTOCOL §7.6: the device's last result, signed for this session
+    /// (after a lost link, before acknowledging it with finish).
+    Result<Bytes> request_get_result();
     Result<Bytes> request_finish();
 
   private:

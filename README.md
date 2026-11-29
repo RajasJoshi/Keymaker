@@ -20,7 +20,7 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 
 | Package | Runs on | Purpose |
 |---|---|---|
-| `teton-gateway` | each Teton gateway (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager over GDBus / libnm), systemd service, status interface for the gateway's own application, common demo identity; `.deb` built by CI (stage 3, hardware test pending) |
+| `teton-gateway` | each Teton gateway (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager over GDBus / libnm), systemd service, status interface for the gateway's own application, common demo identity; `.deb` built by CI (stage 3, verified on two Pi 5s) |
 | `keymaker` | the provisioning device: technician laptop or Pi | now: `keymaker-provision`, the stage 3 test configurator (`.deb` built by CI); stage 4: guided command-line configurator (wizard, and a JSON mode for scripts and a later GUI) |
 | `keymaker-factory` | factory / demo setup | device keys + certificates, labels, site profiles |
 
@@ -30,8 +30,8 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 |---|---|---|
 | 1 | Protocol spec, demo PKI, test vectors | ✅ |
 | 2 | C++23 protocol core, simulated BLE link, safety tooling, CI | ✅ |
-| 3 | Gateway agent (BlueZ, NetworkManager), `teton-gateway` + `keymaker` `.deb` + SBOMs | 🔧 built, awaiting the two-Pi hardware test |
-| 4 | Configurator CLI, factory personalisation | ⏳ |
+| 3 | Gateway agent (BlueZ, NetworkManager), `teton-gateway` + `keymaker` `.deb` + SBOMs | ✅ (verified on two Pi 5s) |
+| 4 | Configurator CLI, factory personalisation, setup window and commit on finish | 🔧 |
 | 5 | CLI site profiles, CSV export, receipt verification, batch `--loop` | ⏳ |
 | 6 | `.deb` packaging + release workflow (amd64 + arm64, SBOM) | ⏳ |
 | 7 | Security / failure tests, evidence | ⏳ |

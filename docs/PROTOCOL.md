@@ -25,7 +25,13 @@ Connections Only mode admits only authenticated (MITM) pairing, so Linux drops
 every Just Works link once the mode is really in effect. The gateway now runs
 Secure Connections in "on" mode; configurators must still use LE Secure
 Connections, §2.5, and the threat table records what the gateway cannot
-enforce, §15.)
+enforce, §15. Stage 4 added a setup window, §2.1: an unprovisioned device
+accepts setup for 15 minutes after boot, a reset or a local request, not
+indefinitely. It also made the device commit only on `finish`, §7.4: a joined
+network that no configurator confirms within a 5-minute fail-safe is rolled
+back. A configurator that lost the link fetches the result again with the new
+`get_result` request, §7.6, which may answer with the new in-record error
+`no_result`, §7.5.)
 
 This document is the single source of truth. The C++23 core library
 (`core/`, `keymaker_core`), shared by the gateway agent and the command-line
@@ -67,8 +73,21 @@ Properties:
 
 ## 2. BLE transport
 
-### 2.1 Advertising
-* Only while the device is **unprovisioned** (factory-new or after `reset`).
+### 2.1 Advertising and the setup window
+* Only while the device is **unprovisioned** (factory-new or after `reset`)
+  **and its setup window is open**.
+* The setup window opens for **15 minutes** (configurable on the device, 1–60
+  minutes) when an unprovisioned device boots, after a `reset`, and on a local
+  request through the device's own interface (for example a button wired to
+  it; GATEWAY.md). It never opens over the radio.
+* While the window is closed the device does not advertise, and it
+  disconnects any central that connects anyway. A session that is running
+  when the window's time is up is not cut short: the window closes when that
+  session ends (the session limits of §2.3 still apply).
+* A pending result (§7.4) keeps the window open at least until its fail-safe
+  ends, so the configurator can reconnect.
+* The window limits *when* anyone can try the setup code; the lockout (§6)
+  limits *how often*. Both apply.
 * Advertisement data: Flags + complete list of 128-bit service UUIDs (the service below).
 * Scan response: Complete Local Name `Teton-<ID>` where `<ID>` is 6 uppercase hex characters.
 
@@ -385,13 +404,38 @@ sig = ECDSA-P256-SHA256(device_private_key, SHA-256("TETON-PROV-v1|result|" || T
 it reports `boot_id` and `uptime_s`; the configurator adds its own timestamp when
 exporting. Binding to `TH` makes a result unusable in any other session.
 
-### 7.4 Finish
+### 7.4 Finish, commit and rollback
 ```
 C→D  {"t":"finish"}
 D→C  {"t":"bye"}
 ```
-If the device is now provisioned it removes its GATT service, stops advertising
-and powers the Bluetooth adapter off.
+
+The device **commits** (becomes `provisioned`) only when it receives `finish`
+while the last result of the session was a success. A configurator sends
+`finish` only after it has verified that signed success, so `finish` is its
+acknowledgement. After `bye` the device removes its GATT service, stops
+advertising and powers the Bluetooth adapter off. A `finish` without a
+preceding success ends the session and changes nothing.
+
+A success that has been sent but not acknowledged is **pending**:
+
+* If the session ends without `finish` (link lost, timeout), the device keeps
+  the new Wi-Fi connection, stays `unprovisioned` and starts a **5-minute
+  fail-safe**. The setup window stays open at least that long (§2.1).
+* A configurator that reconnects and completes the handshake again sends
+  `get_result` (§7.6) and then `finish`: the device commits. It may instead
+  send a new `set_wifi`, which replaces the pending connection.
+* When the fail-safe expires, the device **rolls back**: it deletes the Wi-Fi
+  connection it created, stays `unprovisioned`, and the pending result is
+  dropped.
+* A reboot during the fail-safe also rolls back: the device deletes the
+  unconfirmed connection at startup.
+
+The configurator treats a verified success without `bye` as **not yet
+committed**. It reconnects within the fail-safe and sends `get_result` and
+`finish`. If it cannot find the device advertising any more, the device most
+likely committed and the `bye` was lost (a device with a pending result keeps
+advertising); the configurator reports that, rather than plain success.
 
 ### 7.5 Errors inside records
 ```
@@ -402,14 +446,29 @@ D→C  {"t":"error","code":<code>,"msg":<text>}        "msg" is optional
 |---|---|---|
 | `bad_request` | a request was understood but a field is invalid (for example a `set_wifi` passphrase outside §7.2's rules) | stays open; the configurator may send a corrected request |
 | `protocol` | a record or request could not be processed (wrong counter, failed tag, bad padding, unknown request) | the device closes the session after sending it |
+| `no_result` | `get_result` while the device holds no result (none since boot or `reset`) | stays open |
 
 * `msg` is a short English description for logs, naming the field or rule
   that failed (`"psk: must be 8-63 characters"`). The sender MUST NOT put any
   value from the request in it. Configurators treat it as diagnostic text and
   choose what to tell the technician from `code`.
-* A configurator closes the session on any code other than `bad_request`.
+* A configurator closes the session on any code other than `bad_request`
+  and `no_result`.
 * Before `auth_ok` the device has no channel, so these codes are never sent
   in a record before it; errors at that stage are plaintext (§8).
+
+### 7.6 Get result
+```
+C→D  {"t":"get_result"}
+D→C  {"t":"result","body":b64(result JSON),"sig":b64(DER ECDSA)}
+  or {"t":"error","code":"no_result"}
+```
+The device returns its last result since boot or `reset` (success or
+failure): the same `body_bytes` as when it was first sent, signed again under
+§7.3's rule with **this** session's `TH`, so the receipt is bound to the
+session that fetched it. `body` keeps its original `uptime_s`. It is how a
+configurator that lost the link learns the outcome of its `set_wifi` before
+acknowledging it with `finish` (§7.4).
 
 ---
 
@@ -432,12 +491,13 @@ session without reporting the error.
 
 | State | BLE | Wi-Fi |
 |---|---|---|
-| `unprovisioned` | advertising, accepts sessions | not configured |
+| `unprovisioned` | advertising while the setup window is open (§2.1) | not configured, or a pending connection during the fail-safe (§7.4) |
 | `provisioned` | **off** | connected / auto-reconnecting |
 | `offline` | **off** | lost for longer than the retry window (default 24 h); stays offline |
 
 `keymaker-gateway reset` → `unprovisioned`: deletes the Wi-Fi profile and the
-provisioning state, keeps the device identity (key, certificate, SPAKE2+ record).
+provisioning state, keeps the device identity (key, certificate, SPAKE2+ record),
+and opens the setup window.
 
 ---
 
@@ -497,6 +557,8 @@ File extension: `.tetonprofile` (contains the envelope text).
 | Lock duration | 30 s doubling, max 3600 s |
 | Handshake / idle / session timeout | 30 s / 120 s / 600 s |
 | Wi-Fi retry window before `offline` | 24 h (configurable) |
+| Setup window | 15 min (configurable, 1–60 min); opened by boot, `reset` or a local request |
+| Commit fail-safe (pending result) | 5 min, then rollback |
 
 ---
 
@@ -549,7 +611,9 @@ designed for FIPS 140-3 environments.
 | Passive eavesdropping | Protected when the configurator uses LE Secure Connections, as it must | Protected independently: SPAKE2+ keys, AES-256-GCM records, forward secrecy | Covered twice. A recording reveals nothing about the code or the credentials, even if the code leaks later |
 | A central that pairs with LE Legacy Pairing | Not refused by the gateway (Secure Connections Only mode would also refuse Just Works, §2.5): such a link can be decrypted from a recording | Unaffected: the link only ever carries SPAKE2+ messages and AES-256-GCM records | Accepted: the link layer is defence in depth. Our configurator never uses legacy pairing; a legacy link loses only that extra layer, never the credentials |
 | Offline guessing of the setup code from a recording | — | Impossible: nothing on the air lets a guess be tested | Covered |
-| Online guessing of the setup code | — | One guess per connection; persistent lockout (§6) | About 8 760 guesses a year at the lock cap, out of 10^10 |
+| Online guessing of the setup code | — | One guess per connection; persistent lockout (§6); guesses only while the setup window is open (§2.1) | At most about 8 760 guesses a year at the lock cap even with the window held open by repeated power cycles, out of 10^10; in practice a few per window |
+| Unattended unprovisioned gateway | — | Not reachable outside its 15-minute setup window (§2.1); the window never opens over the radio | Exposure limited to the minutes after boot, `reset` or a local request |
+| Link lost after the gateway joined Wi-Fi | — | Commit only on `finish`; a pending connection is rolled back after the 5-minute fail-safe; `get_result` lets the configurator confirm it (§7.4, §7.6) | The gateway never stays on a network that no technician confirmed |
 | Man in the middle | Not protected (Just Works) | Protected: certificate, signature over TH2, SPAKE2+ confirmations, transcript-bound keys, authenticated counters | Covered. A MITM can relay and cut the connection, nothing else |
 | Fake gateway | — | Fails the certificate check, or cannot produce confirmV | Never receives credentials |
 | Stolen SPAKE2+ record (offline guessing) | — | One scrypt run (128 MiB) per guess, per-device salt, 10^10 codes (§4.1, §14) | Slowed, not prevented: roughly a GPU-month per device. The record stays a protected secret |
@@ -557,5 +621,5 @@ designed for FIPS 140-3 environments.
 | Injected plaintext error after authentication (a fake `locked_out`, say) | Protected against passive attackers only | Configurator refuses plaintext errors after `auth_ok` (§8) | Session ends; nothing misleading reaches the technician |
 | Message length analysis | Not protected | Record padding (§5) | Credential lengths hidden within 256-byte blocks |
 | Tracking | Configurator uses private addresses (§2.5) | — | Gateways only advertise while unprovisioned and their ID is public anyway |
-| Denial of service | Not protected (jamming, disconnects) | Lockout can be triggered by anyone in range | Accepted: at most a 1-hour delay per lock, the technician sees `locked_out` with `retry_after` |
+| Denial of service | Not protected (jamming, disconnects) | Lockout can be triggered by anyone in range; an attacker can also occupy the setup window | Accepted: at most a 1-hour delay per lock, the technician sees `locked_out` with `retry_after`; a closed window is reopened by power-cycling or the local request |
 | Metadata | Advertising is public | — | Visible: that a session happened, when, and the gateway's ID |

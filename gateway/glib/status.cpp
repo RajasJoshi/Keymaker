@@ -17,9 +17,11 @@ constexpr const char* kXml = R"XML(
 <node>
   <interface name="com.example.Keymaker1">
     <method name="Reset"/>
+    <method name="OpenSetupWindow"/>
     <property name="State" type="s" access="read"/>
     <property name="DeviceId" type="s" access="read"/>
     <property name="SessionActive" type="b" access="read"/>
+    <property name="SetupWindowOpen" type="b" access="read"/>
     <property name="LastResult" type="a{sv}" access="read"/>
     <property name="Version" type="s" access="read"/>
   </interface>
@@ -103,6 +105,9 @@ struct StatusService::Impl {
         if (name == "SessionActive") {
             return g_variant_new_boolean(status.session_active ? TRUE : FALSE);
         }
+        if (name == "SetupWindowOpen") {
+            return g_variant_new_boolean(status.setup_window_open ? TRUE : FALSE);
+        }
         if (name == "LastResult") {
             return result_dict(status.last_result);
         }
@@ -112,7 +117,9 @@ struct StatusService::Impl {
         return nullptr;
     }
 
-    void reset_call(const gchar* sender, GDBusMethodInvocation* inv) const {
+    /// Reset() and OpenSetupWindow(): both reopen BLE provisioning, so both
+    /// need root or keymaker-admin (ARCHITECTURE §3.4).
+    void privileged_call(std::string_view method, const gchar* sender, GDBusMethodInvocation* inv) const {
         GError* raw = nullptr;
         // A call to the bus daemon itself: it never calls back into us, so a
         // synchronous call cannot deadlock.
@@ -125,15 +132,22 @@ struct StatusService::Impl {
         if (reply) {
             g_variant_get(reply.get(), "(u)", &uid); // NOLINT(cppcoreguidelines-pro-type-vararg)
         }
+        const bool reset = method == "Reset";
         if (!reply || !may_reset(uid)) {
-            log("reset_denied", "uid " + std::to_string(uid));
+            log(reset ? "reset_denied" : "open_window_denied", "uid " + std::to_string(uid));
             g_dbus_method_invocation_return_dbus_error(inv, "org.freedesktop.DBus.Error.AccessDenied",
-                                                       "Reset needs root or the keymaker-admin group");
+                                                       reset
+                                                           ? "Reset needs root or the keymaker-admin group"
+                                                           : "OpenSetupWindow needs root or the keymaker-admin group");
             return;
         }
-        log("reset", "uid " + std::to_string(uid));
+        log(reset ? "reset" : "open_window", "uid " + std::to_string(uid));
         g_dbus_method_invocation_return_value(inv, nullptr);
-        events->on_reset_requested();
+        if (reset) {
+            events->on_reset_requested();
+        } else {
+            events->on_open_window_requested();
+        }
     }
 
     void start_target() const {
@@ -157,8 +171,9 @@ namespace {
 
 void on_method(GDBusConnection* /*c*/, const gchar* sender, const gchar* /*path*/, const gchar* /*iface*/,
                const gchar* method, GVariant* /*params*/, GDBusMethodInvocation* inv, gpointer data) {
-    if (std::string_view(method) == "Reset") {
-        static_cast<StatusService::Impl*>(data)->reset_call(sender, inv);
+    const std::string_view m(method);
+    if (m == "Reset" || m == "OpenSetupWindow") {
+        static_cast<StatusService::Impl*>(data)->privileged_call(m, sender, inv);
         return;
     }
     g_dbus_method_invocation_return_dbus_error(inv, "org.freedesktop.DBus.Error.UnknownMethod", "unknown method");
@@ -248,7 +263,7 @@ void StatusService::publish(const StatusSnapshot& status) {
 
     GVariantBuilder changed;
     g_variant_builder_init(&changed, G_VARIANT_TYPE("a{sv}"));
-    for (const char* name : {"State", "DeviceId", "SessionActive", "LastResult"}) {
+    for (const char* name : {"State", "DeviceId", "SessionActive", "SetupWindowOpen", "LastResult"}) {
         g_variant_builder_add(&changed, "{sv}", name, s.property(name)); // NOLINT(cppcoreguidelines-pro-type-vararg)
     }
     (void)g_dbus_connection_emit_signal(s.bus, nullptr, kStatusPath, "org.freedesktop.DBus.Properties",
@@ -257,8 +272,10 @@ void StatusService::publish(const StatusSnapshot& status) {
                                         nullptr);
 
     // /run/keymaker/state.json for scripts (ARCHITECTURE §3.2): group-readable.
-    if (auto w = atomic_write(
-            s.state_file, status_json(status.state, status.device_id, status.session_active, status.last_result), 0640);
+    if (auto w = atomic_write(s.state_file,
+                              status_json(status.state, status.device_id, status.session_active,
+                                          status.setup_window_open, status.last_result),
+                              0640);
         !w) {
         log("state_file_error", w.error().message());
     }

@@ -243,9 +243,10 @@ class SimLink(Link):
 # ----------------------------------------------------------------- the session
 
 async def run_session(link: Link, label: str, ca_path: str, ssid: str, security: str, country: str | None,
-                      hidden: bool, psk: str, wrong_psk: str | None) -> dict:
+                      hidden: bool, psk: str, wrong_psk: str | None, resume: bool = False) -> dict:
     """The configurator side of PROTOCOL §4-§7 over any Link. Returns the
-    verified signed result body of the successful set_wifi."""
+    verified signed result body of the successful set_wifi, or with `resume`
+    of the gateway's pending result fetched with get_result (§7.6)."""
     label_id, code = parse_label(label)
     ca = x509.load_pem_x509_certificate(Path(ca_path).read_bytes())
 
@@ -286,6 +287,25 @@ async def run_session(link: Link, label: str, ca_path: str, ssid: str, security:
         raise Fail("expected auth_ok")
     step("encrypted channel open")
 
+    def verified(msg: dict) -> dict:
+        body = base64.b64decode(msg["body"])
+        digest = hashlib.sha256(ref.LABEL + b"|result|" + th + body).digest()
+        key.verify(base64.b64decode(msg["sig"]), digest, ec.ECDSA(hashes.SHA256()))
+        result = json.loads(body)
+        step(f"signed result (signature verified): {result}")
+        return result
+
+    if resume:
+        # PROTOCOL §7.6: the result of the earlier set_wifi, signed for this session.
+        await link.send(chan.seal({"t": "get_result"}))
+        msg = chan.open(await link.recv())
+        if msg["t"] == "error":
+            raise Fail(f"the gateway has no result to confirm ({msg.get('code')}): it rolled back or never joined")
+        result = verified(msg)
+        if not result["ok"]:
+            raise Fail(f"the last result was a failure: {result.get('reason')}")
+        return await finish(link, chan, result)
+
     # --- requests (PROTOCOL §7)
     await link.send(chan.seal({"t": "scan"}))
     nets = chan.open(await link.recv())
@@ -301,12 +321,7 @@ async def run_session(link: Link, label: str, ca_path: str, ssid: str, security:
             if msg["t"] == "status":
                 step(f"status: {msg['state']}")
             elif msg["t"] == "result":
-                body = base64.b64decode(msg["body"])
-                digest = hashlib.sha256(ref.LABEL + b"|result|" + th + body).digest()
-                key.verify(base64.b64decode(msg["sig"]), digest, ec.ECDSA(hashes.SHA256()))
-                result = json.loads(body)
-                step(f"signed result (signature verified): {result}")
-                return result
+                return verified(msg)
             else:
                 raise Fail(f"unexpected {msg}")
 
@@ -319,16 +334,21 @@ async def run_session(link: Link, label: str, ca_path: str, ssid: str, security:
     if not result["ok"]:
         raise Fail(f"gateway could not join: {result.get('reason')}")
 
-    # The signed result above is the proof; finish/bye only closes politely.
-    # A gateway that has already turned Bluetooth off must not turn a verified
-    # success into a failure (Stage 3 hardware test).
+    return await finish(link, chan, result)
+
+
+async def finish(link: Link, chan, result: dict) -> dict:
+    """PROTOCOL §7.4: `finish` acknowledges the verified success; the gateway
+    commits only then. Without `bye` the join is not confirmed: the gateway
+    rolls it back after 5 minutes unless the configurator comes back."""
     try:
         await link.send(chan.seal({"t": "finish"}))
         if chan.open(await link.recv(timeout=10)).get("t") != "bye":
             raise Fail("expected bye")
-        step("bye: the gateway is provisioned and turns Bluetooth off")
     except Exception as e:  # noqa: BLE001 - BleakDBusError, timeout, disconnect
-        step(f"no bye ({type(e).__name__}); the signed result already confirms success")
+        raise Fail(f"joined, but not confirmed (no bye: {type(e).__name__}). Run again with --resume within "
+                   "5 minutes, or the gateway rolls back (PROTOCOL §7.4)") from None
+    step("bye: the gateway committed and turns Bluetooth off")
     return result
 
 
@@ -338,7 +358,7 @@ async def provision_sim(args: argparse.Namespace, psk: str, wrong_psk: str | Non
     step(f"connected to simulated {link.name}, MTU {link.mtu}")
     try:
         return await run_session(link, args.label, args.ca, args.ssid, args.security, args.country, args.hidden,
-                                 psk, wrong_psk)
+                                 psk, wrong_psk, args.resume)
     finally:
         await link.close()
 
@@ -363,7 +383,10 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
         lambda d, ad: (ad.local_name or d.name) == name and SERVICE in [u.lower() for u in ad.service_uuids],
         timeout=args.scan_timeout)
     if dev is None:
-        raise Fail(f"{name} not found (is it unprovisioned and in range?)")
+        if args.resume:
+            raise Fail(f"{name} is not advertising: it most likely committed and the bye was lost, or the "
+                       "5-minute fail-safe already rolled it back (PROTOCOL §7.4)")
+        raise Fail(f"{name} not found (unprovisioned, setup window open, in range?)")
     async with BleakClient(dev) as client:
         try:
             step(f"connected to {dev.address}, MTU {negotiated_mtu(client)}")
@@ -387,7 +410,7 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
             link = BleLink(client)
             await link.start()
             return await run_session(link, args.label, args.ca, args.ssid, args.security, args.country,
-                                     args.hidden, psk, wrong_psk)
+                                     args.hidden, psk, wrong_psk, args.resume)
         finally:
             # PROTOCOL §2.5: the configurator keeps no bond either. Removing the
             # device also disconnects; best effort, there is nothing to keep.
@@ -400,11 +423,13 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--label", required=True, help="the label text, e.g. 'TETON:1;ID=3F9A2C;CODE=4821390756;'")
-    ap.add_argument("--ssid", required=True)
+    ap.add_argument("--ssid", help="required unless --resume")
     ap.add_argument("--security", default="wpa2", choices=["wpa2", "wpa3", "wpa2/wpa3", "open"])
     ap.add_argument("--country", default=None, help="ISO 3166-1 alpha-2, e.g. GB")
     ap.add_argument("--hidden", action="store_true")
     ap.add_argument("--wrong-password-first", action="store_true", help="send a wrong password first (retry test)")
+    ap.add_argument("--resume", action="store_true",
+                    help="confirm an earlier join whose bye was lost: get_result, then finish (PROTOCOL §7.4, §7.6)")
     ap.add_argument("--no-pair", action="store_true", help="skip explicit pairing (BlueZ pairs on first access)")
     ca = next((p for p in (HERE / "teton-demo-root-ca.crt", ROOT / "demo/pki/teton-demo-root-ca.crt") if p.exists()),
               ROOT / "demo/pki/teton-demo-root-ca.crt")
@@ -412,15 +437,17 @@ def main() -> int:
     ap.add_argument("--scan-timeout", type=float, default=20.0)
     ap.add_argument("--sim", type=int, metavar="PORT", help="talk to keymaker_sim_gateway on this localhost port")
     args = ap.parse_args()
+    if not args.resume and not args.ssid:
+        ap.error("--ssid is required (unless --resume)")
 
-    psk = "" if args.security == "open" else getpass.getpass(f"Wi-Fi password for {args.ssid}: ")
+    psk = "" if args.security == "open" or args.resume else getpass.getpass(f"Wi-Fi password for {args.ssid}: ")
     wrong = ("wrong-" + secrets.token_hex(4)) if args.wrong_password_first else None
     try:
         result = asyncio.run((provision_sim if args.sim else provision_ble)(args, psk, wrong))
     except Fail as e:
         print(f"FAILED: {e}", file=sys.stderr)
         return 1
-    print(f"OK: Teton-{parse_label(args.label)[0]} joined {args.ssid} with IP {result.get('ip')}")
+    print(f"OK: Teton-{parse_label(args.label)[0]} joined {result.get('ssid')} with IP {result.get('ip')}")
     return 0
 
 

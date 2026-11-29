@@ -532,16 +532,22 @@ stateDiagram-v2
     [*] --> Refused : start(), damaged state.json
     Refused --> [*] : exit (fail closed, no advertising)
     state Unprovisioned {
-        [*] --> Advertising
+        [*] --> Advertising : setup window opens (start, Reset, OpenSetupWindow)
         Advertising --> Session : on_connected (advertising off)
-        Session --> Advertising : disconnect / timeout / finish without success
+        Session --> Advertising : session ends, window still open
+        Session --> Pending : session ends after a signed success, no finish
+        Pending --> Session : configurator reconnects (get_result, then finish)
+        Pending --> Advertising : fail-safe (5 min) ends: roll back the connection
+        Advertising --> Closed : window ends (15 min): advertising and Bluetooth off
+        Session --> Closed : session ends after the window ended
+        Closed --> Advertising : OpenSetupWindow() or Reset()
         note right of Session
             a second central is refused at pairing,
             gets ATT errors on writes, INFO says busy,
             and is never notified (PROTOCOL 2.3)
         end note
     }
-    Unprovisioned --> Provisioned : session ends after a SENT signed success (Bluetooth off)
+    Unprovisioned --> Provisioned : finish after a signed success received in that session (Bluetooth off)
     Provisioned --> Offline : Keymaker's connection down for the retry window (24 h)
     Offline --> Provisioned : connection up again
     Provisioned --> Unprovisioned : Reset() (attempt counter kept)

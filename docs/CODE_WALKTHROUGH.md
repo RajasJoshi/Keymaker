@@ -992,7 +992,7 @@ re-runs the certificate check and the signature check offline. Stage 5's
 
 `request_set_wifi()` validates the credentials, refuses enterprise and WEP,
 builds the JSON in a `SecureBytes` (wiped when it goes out of scope), and seals
-it. `request_scan()` / `request_finish()` seal the simple messages. All of them
+it. `request_scan()` / `request_get_result()` / `request_finish()` seal the simple messages. All of them
 fail with a `State` error before `auth_ok`.
 
 ---
@@ -1600,11 +1600,12 @@ bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) overri
   (PROTOCOL §2.3). `allow_pairing()` refuses it at pairing; `on_write()` from
   it returns `accepted = false`; `info()` answers it with `"state":"busy"`.
 * **Advertising** is switched off when a session starts and back on when it
-  ends without provisioning, so other configurators do not even find a busy
-  gateway.
+  ends without provisioning (if the setup window is still open), so other
+  configurators do not even find a busy gateway.
 * **Requests.** `scan` → `RequestScan`; `set_wifi` → `status: connecting`, then
   `ApplyWifi` with the credentials *moved* out of the request, so the agent
-  keeps no copy of the password; `finish` → `bye`, then the session ends. A
+  keeps no copy of the password; `get_result` → the last result, re-signed;
+  `finish` → `bye`, then the session ends (and commits, see below). A
   second request while one is pending gets `bad_request` (PROTOCOL §7.5).
   Enterprise and WEP get a signed `unsupported_security` straight away.
 * **Results.** NetworkManager's answer arrives as a `WifiOutcome`; the agent
@@ -1612,23 +1613,45 @@ bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) overri
   which is `CLOCK_BOOTTIME`) and has the session sign it. A timeout (45 s) is
   produced by the agent itself, with `CancelWifi`, so a stuck NetworkManager
   cannot leave the technician waiting.
-* **Provisioned only after a sent success.** `success_sent` is set only when
-  `send(reply_result(...))` returned true, and only for the *last* result: a
-  failed retry after a success clears it. `end_session()` then decides:
+* **Commit only on `finish` (Stage 4, PROTOCOL §7.4).** `success_sent` is set
+  only when `send(reply_result(...))` returned true, and only for the *last*
+  result: a failed retry after a success clears it. `get_result` sets it too,
+  for the pending connection, when it re-sends a successful result after a
+  reconnect. `finish` calls `end_session(..., commit = true)`, which commits
+  only if `success_sent`:
 
   ```cpp
-  if (provisioned) { state_.connection_uuid = …; state_.country = …; become_provisioned(out); }
-  else if (state_.state == LifecycleState::Unprovisioned) out.emplace_back(SetAdvertising{.on = true});
+  if (commit && success) { state_.connection_uuid = …; state_.country = …; become_provisioned(out); return; }
+  if (success && uuid)   { pending_ = PendingJoin{uuid, country, now + failsafe}; state_.pending_uuid = uuid; }
   ```
 
-  `become_provisioned` persists the state, then turns advertising and the
-  adapter off.
+  A session that ends any other way after a success leaves a **pending**
+  join: the connection stays, `pending_uuid` is persisted, advertising
+  resumes. `on_timer` rolls it back (`DeleteWifi`, `rolled_back` in the
+  journal) when the 5-minute fail-safe ends with no session running, and
+  `start()` deletes a persisted `pending_uuid` (a reboot during the
+  fail-safe). A new `set_wifi` drops the pending join: the NetworkManager
+  adapter removes Keymaker's previous attempt before joining.
+* **`get_result` (PROTOCOL §7.6).** The agent keeps `last_sent_result_` (the
+  last result sent since boot or reset, not the persisted `last_result`) and
+  answers `get_result` with `reply_result(*last_sent_result_)`: the same body
+  bytes, signed under the new session's transcript hash. Without one it sends
+  the in-record error `no_result`, which leaves the session open on both
+  sides.
+* **Setup window (PROTOCOL §2.1).** `window_open_` and `window_until_ms_`.
+  `start()` (unprovisioned), `reset()` and `open_setup_window()` open it:
+  Bluetooth on, advertising on. `window_end_ms()` is the later of the window's
+  own end and a pending fail-safe. `on_timer` closes it only when no session
+  runs (`end_session` repeats the check when a session ends), turning
+  advertising and Bluetooth off; `allow_pairing()` and `on_connected()`
+  refuse everything while it is closed. `open_setup_window()` does nothing
+  once provisioned: only `reset()` returns a gateway to setup.
 * **Offline.** In `provisioned`, `on_connectivity(false)` records when the
   connection went down; `on_timer` moves to `offline` after the retry window;
   `on_connectivity(true)` moves back.
-* **Reset** ends any session, asks for Keymaker's connection to be deleted,
-  clears the state, keeps the attempt counter (GATEWAY.md §14 Q5) and turns
-  Bluetooth and advertising back on.
+* **Reset** ends any session, asks for Keymaker's connection (and a pending
+  one) to be deleted, clears the state, keeps the attempt counter (GATEWAY.md
+  §14 Q5) and opens the setup window: Bluetooth and advertising back on.
 * **Start** fails if the state file is damaged: the daemon exits instead of
   guessing "unprovisioned" and advertising on a provisioned gateway.
 

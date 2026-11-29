@@ -45,6 +45,15 @@ For each gateway:
 * a random 10-digit setup code, drawn uniformly from a CSPRNG;
 * the SPAKE2+ record `(w0, L)` derived from the code and the device ID.
 
+`keymaker factory personalize` generates all of it on the factory station
+(owner's decision 2026-11-29) and writes one identity directory per gateway,
+which is copied to the gateway's `/var/lib/keymaker/identity/`; the station
+deletes its copy of the private key afterwards. The simpler alternative to
+generating the key on the gateway and signing a CSR, at the price that the
+factory station handles every private key for a moment: it must be an
+offline, access-controlled machine. Device IDs are allocated (a counter or
+registry), never drawn at random, so two gateways never share one.
+
 The gateway stores the key, the certificate and the record under
 `/var/lib/keymaker/` (mode 0600). **It never stores the code.** The code exists
 only on the label, printed as a QR code:

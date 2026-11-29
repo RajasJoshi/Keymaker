@@ -182,7 +182,8 @@ Result<ConfigEvent> ConfiguratorSession::on_record(std::uint64_t n, std::string_
     if (auto* e = std::get_if<msg::InnerError>(&*inner)) {
         // PROTOCOL §7.5: only bad_request leaves the session open (the request
         // can be corrected and resent). Every other code ends it.
-        if (!ready || e->code != "bad_request") {
+        // bad_request and no_result (PROTOCOL §7.5) leave the session open.
+        if (!ready || (e->code != "bad_request" && e->code != "no_result")) {
             phase_ = Closed{};
         }
         return DeviceErrorEvent{.code = std::move(e->code),
@@ -229,6 +230,14 @@ Result<crypto::SecureChannel*> ConfiguratorSession::ready_channel() {
         return &r->chan;
     }
     return fail(ErrorKind::State, "setup code not accepted yet");
+}
+
+Result<Bytes> ConfiguratorSession::request_get_result() {
+    auto chan = ready_channel();
+    if (!chan) {
+        return fail(chan.error());
+    }
+    return (*chan)->seal(msg::inner_simple("get_result"));
 }
 
 Result<Bytes> ConfiguratorSession::request_scan() {

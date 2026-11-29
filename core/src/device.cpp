@@ -136,6 +136,8 @@ Result<std::vector<DeviceEvent>> DeviceSession::handle_inner(ByteView raw, Attem
     std::vector<DeviceEvent> out;
     if (std::holds_alternative<msg::Scan>(*inner)) {
         out.emplace_back(RequestEvent{ScanRequest{}});
+    } else if (std::holds_alternative<msg::GetResult>(*inner)) {
+        out.emplace_back(RequestEvent{GetResultRequest{}});
     } else if (std::holds_alternative<msg::Finish>(*inner)) {
         out.emplace_back(RequestEvent{FinishRequest{}});
     } else if (auto* sw = std::get_if<msg::SetWifi>(&*inner)) {

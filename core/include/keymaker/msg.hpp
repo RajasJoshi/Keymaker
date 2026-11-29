@@ -29,7 +29,7 @@ Bytes plain_error(std::string_view code, std::optional<std::uint64_t> retry_afte
 Bytes record(std::uint64_t n, std::string_view iv_b64, std::string_view ct_b64);
 
 // ----------------------------------------------------------------- builders (inner, encrypted)
-Bytes inner_simple(std::string_view type); // auth_ok, scan, finish, bye
+Bytes inner_simple(std::string_view type); // auth_ok, scan, get_result, finish, bye
 Bytes inner_networks(const std::vector<Network>& networks);
 SecureBytes inner_set_wifi(const WifiCredentials& creds);
 Bytes inner_status(std::string_view state);
@@ -84,6 +84,7 @@ struct ResultMsg {
     Bytes body;
     Bytes sig;
 };
+struct GetResult {}; // PROTOCOL §7.6
 struct Finish {};
 struct Bye {};
 struct InnerError {
@@ -92,7 +93,8 @@ struct InnerError {
     std::optional<std::string> message;
 };
 
-using Inner = std::variant<AuthOk, Scan, Networks, SetWifi, StatusUpdate, ResultMsg, Finish, Bye, InnerError>;
+using Inner =
+    std::variant<AuthOk, Scan, Networks, SetWifi, StatusUpdate, ResultMsg, GetResult, Finish, Bye, InnerError>;
 
 Result<ToDevice> parse_to_device(ByteView data);
 Result<ToConfigurator> parse_to_configurator(ByteView data);

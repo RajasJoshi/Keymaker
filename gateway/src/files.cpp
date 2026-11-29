@@ -288,11 +288,15 @@ Result<PersistentState> FileStateStore::load() {
     st.state = *state;
     auto uuid = get_opt_string(*j, "connection_uuid", path_);
     auto country = get_opt_string(*j, "country", path_);
-    if (!uuid || !country) {
-        return fail(!uuid ? uuid.error() : country.error());
+    auto pending = get_opt_string(*j, "pending_uuid", path_); // absent in files from before Stage 4
+    for (const auto* field : {&uuid, &country, &pending}) {
+        if (!*field) {
+            return fail(field->error());
+        }
     }
     st.connection_uuid = std::move(*uuid);
     st.country = std::move(*country);
+    st.pending_uuid = std::move(*pending);
     if (const auto it = j->find("last_result"); it != j->end() && !it->is_null()) {
         auto body = ResultBody::from_json(as_bytes(it->dump()));
         if (!body) {
@@ -309,6 +313,7 @@ keymaker::Status FileStateStore::save(const PersistentState& s) {
     j["state"] = std::string(to_string(s.state));
     j["connection_uuid"] = s.connection_uuid ? Json(*s.connection_uuid) : Json(nullptr);
     j["country"] = s.country ? Json(*s.country) : Json(nullptr);
+    j["pending_uuid"] = s.pending_uuid ? Json(*s.pending_uuid) : Json(nullptr);
     if (s.last_result) {
         const Bytes body = s.last_result->to_json();
         j["last_result"] = Json::parse(body.begin(), body.end(), nullptr, false);
@@ -388,13 +393,14 @@ Result<std::shared_ptr<const device::DeviceIdentity>> load_identity(const std::f
     return device::DeviceIdentity::from_pem(device_id, as_chars(*cert_pem), as_chars(*key_pem), std::move(*record));
 }
 
-Bytes status_json(LifecycleState state, std::string_view device_id, bool session_active,
+Bytes status_json(LifecycleState state, std::string_view device_id, bool session_active, bool setup_window_open,
                   const std::optional<ResultBody>& last_result) {
     Json j;
     j["v"] = 1;
     j["state"] = std::string(to_string(state));
     j["device_id"] = std::string(device_id);
     j["session_active"] = session_active;
+    j["setup_window_open"] = setup_window_open;
     if (last_result) {
         const Bytes body = last_result->to_json();
         j["last_result"] = Json::parse(body.begin(), body.end(), nullptr, false);

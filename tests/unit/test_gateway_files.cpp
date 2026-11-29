@@ -98,8 +98,11 @@ TEST(GatewayFiles, LifecycleStateRoundTripsIncludingTheLastResult) {
     body.gateway_reachable = true;
     body.boot_id = "b";
     body.uptime_s = 42;
-    const PersistentState s{
-        .state = LifecycleState::Provisioned, .connection_uuid = "uuid-1", .country = "GB", .last_result = body};
+    const PersistentState s{.state = LifecycleState::Unprovisioned,
+                            .connection_uuid = "uuid-1",
+                            .country = "GB",
+                            .last_result = body,
+                            .pending_uuid = "uuid-2"};
     ASSERT_TRUE(store.save(s).has_value());
     EXPECT_EQ(store.load().value(), s);
     const auto text = gateway::read_file(d.path / "state.json").value().value();
@@ -140,7 +143,7 @@ TEST(GatewayFiles, MissingOrInvalidIdentityIsReportedByFileName) {
 }
 
 TEST(GatewayFiles, StatusFileHasTheDocumentedShape) {
-    const Bytes j = status_json(LifecycleState::Unprovisioned, "3F9A2C", true, std::nullopt);
-    EXPECT_EQ(as_chars(j),
-              R"({"device_id":"3F9A2C","last_result":null,"session_active":true,"state":"unprovisioned","v":1})");
+    const Bytes j = status_json(LifecycleState::Unprovisioned, "3F9A2C", true, true, std::nullopt);
+    EXPECT_EQ(as_chars(j), R"({"device_id":"3F9A2C","last_result":null,"session_active":true,)"
+                           R"("setup_window_open":true,"state":"unprovisioned","v":1})");
 }

@@ -27,6 +27,9 @@ struct PersistentState {
     std::optional<std::string> country;
     /// The last signed result body sent to a configurator.
     std::optional<ResultBody> last_result;
+    /// A connection that joined but was not yet confirmed with `finish`
+    /// (PROTOCOL §7.4). Persisted only so a reboot can delete it.
+    std::optional<std::string> pending_uuid;
 
     bool operator==(const PersistentState&) const = default;
 };

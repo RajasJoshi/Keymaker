@@ -90,16 +90,31 @@ is running, which is not a protocol state.
 
 | State | Bluetooth | Advertising | Wi-Fi | Leaves when |
 |---|---|---|---|---|
-| `unprovisioned` | on | yes, unless a session is running | none of Keymaker's | a signed success result has been sent and the configurator sends `finish` (or disconnects after the success) |
+| `unprovisioned` | on while the setup window is open, off when it closes | yes while the window is open, unless a session is running | none of Keymaker's, or a **pending** connection during the fail-safe | the configurator sends `finish` after a signed success it received in that session (from `set_wifi`, or from `get_result` after reconnecting) |
 | `provisioned` | **off** (adapter powered down) | no | Keymaker's connection, auto-reconnecting | the connection has been down for longer than the retry window (24 h, configurable) → `offline`; `Reset()` → `unprovisioned` |
 | `offline` | off | no | still configured, still retrying | it connects again → `provisioned`; `Reset()` → `unprovisioned` |
 
 * The state is stored in `/var/lib/keymaker/state.json` (§7) and survives
   reboots. At start the agent reads it: `unprovisioned` starts BLE;
   `provisioned` / `offline` keep the adapter off.
-* "Provisioned" requires the signed success result to have been **sent**, not
-  just a working connection, so a gateway never goes silent without the
-  technician getting a receipt.
+* **Setup window (PROTOCOL §2.1, Stage 4).** An unprovisioned gateway accepts
+  setup for 15 minutes (`setup_window_minutes` in `gateway.conf`, 1–60) after
+  start, after `Reset()` and after `OpenSetupWindow()` / `keymaker-gateway
+  open-window`. When it closes, advertising stops and Bluetooth is powered
+  off; a central that connects anyway is disconnected. A running session is
+  not cut short: the window closes when it ends. The property
+  `SetupWindowOpen` and the state file show it.
+* **Commit on `finish` (PROTOCOL §7.4, Stage 4).** "Provisioned" requires the
+  configurator's `finish` after a signed success it received, so the
+  technician always has a receipt and the gateway never stays on a network
+  nobody confirmed. A success without `finish` is **pending**: the connection
+  stays up, the gateway stays unprovisioned and advertising (the window is
+  kept open at least that long), and after the 5-minute fail-safe it **rolls
+  back** (deletes the connection; journal `rolled_back`). The pending
+  connection's UUID is persisted (`pending_uuid`), so a reboot during the
+  fail-safe deletes it at start. A configurator that reconnects sends
+  `get_result` (PROTOCOL §7.6), which re-signs the last result for the new
+  session, then `finish`; a new `set_wifi` replaces the pending connection.
 * Per PROTOCOL §9, only `Reset()` (or `keymaker-gateway reset`, which calls it)
   returns to `unprovisioned`. It deletes the NetworkManager connection
   Keymaker created and the provisioning state, and keeps the identity. It also
@@ -114,6 +129,8 @@ is running, which is not a protocol state.
 | Idle | 120 s without a write | disconnect |
 | Session | 10 min from connection | disconnect |
 | Wi-Fi connect | 45 s per `set_wifi` | signed result `timeout` |
+| Setup window | 15 min from start, `Reset()` or `OpenSetupWindow()` (1–60, configurable) | advertising off, Bluetooth off (only when no session runs) |
+| Commit fail-safe | 5 min after a session ended with an unacknowledged success | roll back the pending connection |
 
 Timers run on the monotonic clock. The attempt counter uses the wall clock,
 guarded by `last_seen` as in the core.
@@ -285,9 +302,9 @@ keeps retrying; reconnecting returns to `provisioned`.
 | `/var/lib/keymaker/identity/device.crt`, `device.key` | `keymaker`, 0600 | PEM certificate and PKCS#8 key | same |
 | `/var/lib/keymaker/identity/verifier.json` | `keymaker`, 0600 | SPAKE2+ record `{"v":1,"w0":…,"L":…}` (never the code) | same |
 | `/var/lib/keymaker/attempts.json` | `keymaker`, 0600 | `{"v":1,"failures":…,"locked_until":…,"last_seen":…}` | agent |
-| `/var/lib/keymaker/state.json` | `keymaker`, 0600 | `{"v":1,"state":…,"connection_uuid":…,"country":…}` | agent |
+| `/var/lib/keymaker/state.json` | `keymaker`, 0600 | `{"v":1,"state":…,"connection_uuid":…,"country":…,"pending_uuid":…,"last_result":…}` | agent |
 | `/run/keymaker/state.json` | `keymaker:keymaker`, 0640 | status for the gateway application (ARCHITECTURE §3.2) | agent |
-| `/etc/keymaker/gateway.conf` | root, 0644 | retry window, adapter name | administrator |
+| `/etc/keymaker/gateway.conf` | root, 0644 | retry window, setup window, adapter and Wi-Fi interface names | administrator |
 
 * **Atomic, durable writes:** write `name.tmp`, `fsync`, `rename`, `fsync` the
   directory. The attempt counter is saved this way before M3 goes out
@@ -309,7 +326,8 @@ As designed in ARCHITECTURE §3, implemented with GDBus:
 
 * service `com.example.Keymaker1` (demo name) on the system bus, object
   `/com/example/Keymaker1`, properties `State`, `DeviceId`, `SessionActive`,
-  `LastResult`, `Version`; standard `PropertiesChanged`; method `Reset()`;
+  `SetupWindowOpen`, `LastResult`, `Version`; standard `PropertiesChanged`;
+  methods `Reset()` and `OpenSetupWindow()`;
 * `/run/keymaker/state.json`, replaced atomically on every change;
 * `keymaker-provisioned.target`, started through systemd's D-Bus API when the
   gateway becomes provisioned and at boot if it already is;
@@ -317,8 +335,8 @@ As designed in ARCHITECTURE §3, implemented with GDBus:
   lifecycle state) on every agent entry, `KEYMAKER_OUTCOME` on results:
   `journalctl KEYMAKER_EVENT=result` lists every provisioning outcome.
 
-`Reset()` is allowed for root and the `keymaker-admin` group (D-Bus policy),
-and the agent checks the caller's user ID again
+`Reset()` and `OpenSetupWindow()` are allowed for root and the
+`keymaker-admin` group (D-Bus policy), and the agent checks the caller's user ID again
 (`GetConnectionUnixUser`). Status reads are allowed for root and the
 `keymaker` group.
 
@@ -367,6 +385,7 @@ trigger only after `postinst`; the first Pi install hit exactly that race.
 | `keymaker-gateway run` | the daemon (started by systemd) |
 | `keymaker-gateway status` | prints the state through the D-Bus service |
 | `keymaker-gateway reset` | calls `Reset()`; needs root or `keymaker-admin` |
+| `keymaker-gateway open-window` | calls `OpenSetupWindow()`: opens the setup window of an unprovisioned gateway; needs root or `keymaker-admin` |
 
 ---
 
@@ -383,10 +402,10 @@ reason, the result `reason`, attempt counter changes, lockouts.
 
 | Level | What | Where |
 |---|---|---|
-| Agent core | `tests/unit/test_gateway.cpp` (16 tests): lifecycle, one-session rule (second central refused without a notification), timers, overlapping requests, Wi-Fi timeout, provisioning only after a sent success, offline and back, reset keeps the attempt counter, damaged state file; driven by a real `ConfiguratorSession` through real chunking, with BlueZ and NetworkManager played by the test | CI, every sanitizer preset |
+| Agent core | `tests/unit/test_gateway.cpp` (25 tests): lifecycle, one-session rule (second central refused without a notification), timers, overlapping requests, Wi-Fi timeout, offline and back, reset keeps the attempt counter, damaged state file; Stage 4: commit only on `finish`, rollback after the fail-safe and after a reboot, reconnect with `get_result` then `finish`, `finish` without a fetched result does not commit, `no_result`, a new `set_wifi` replaces the pending connection, the setup window closes after 15 minutes, a session is not cut short, `OpenSetupWindow` only while unprovisioned, a pending result keeps the window open; driven by a real `ConfiguratorSession` through real chunking, with BlueZ and NetworkManager played by the test | CI, every sanitizer preset |
 | Files | `tests/unit/test_gateway_files.cpp` (7 tests): atomic writes and modes, damaged and missing counter / state files fail closed, identity loading, key readable by others refused | CI, every sanitizer preset |
 | Core | `CorrectCodeIsRefusedWhenTheAttemptCounterCannotBeRead` | CI |
-| Status service | `tests/unit/test_status_service.cpp` (2 tests) on a private bus under `dbus-run-session`: properties, state file mode, `Reset()` refused for a normal user and allowed for root | CI (not under TSan: GDBus's worker thread is in uninstrumented GLib) |
+| Status service | `tests/unit/test_status_service.cpp` (2 tests) on a private bus under `dbus-run-session`: properties (including `SetupWindowOpen`), state file mode, `Reset()` and `OpenSetupWindow()` refused for a normal user and allowed for root | CI (not under TSan: GDBus's worker thread is in uninstrumented GLib) |
 | Python client vs C++ agent | `Gateway.PythonConfiguratorOverSim`: `tests/hw/provision.py` (the hardware test client, on the Python reference) provisions the real agent in `tests/sim/sim_gateway.cpp` over the simulated link: handshake, scan, wrong then right password, signed results verified, bye, provisioned | CI, every preset with python3-cryptography |
 | Packages | build both `.deb` packages in Ubuntu 24.04 and Debian 13 containers; install `teton-gateway` (user and groups, files in place, demo identity installed 0600 for `keymaker`, an existing identity left alone, unit file valid) and `keymaker` (the installed `keymaker-provision` provisions the agent over the simulated link); remove both | CI builds and inspects them; install and remove in the containers used during development |
 | BlueZ and NetworkManager adapters | real hardware only | two Pis (§12.1) |
@@ -542,3 +561,36 @@ one label provision every gateway.
 | Q4 | If the kernel refuses pairing from a central that asks to bond while the gateway is not bondable: allow bonding during a session and remove the pairing at every disconnection? | Yes, as the fallback. **Settled by the Pi test (2026-11-29):** the kernel refuses (`AuthenticationFailed` on the configurator), so the gateway is bondable while unprovisioned, removes every bond at disconnection and at startup, and the test client removes the gateway after each session (PROTOCOL §2.5) |
 | Q5 | Should `Reset()` keep the attempt counter? | Keep it: otherwise reset plus five guesses, repeated, bypasses the lockout for anyone who can call `Reset()` |
 | Q6 | Build packages for both Ubuntu 24.04 and Debian 13 (four `.deb` files)? | Yes (§13.1) |
+
+### 14.1 Two-Pi hardware test results (2026-11-29)
+
+Two Raspberry Pi 5s on Raspberry Pi OS 13, packages from CI, a real
+WPA3-Personal network.
+
+| Check | Result |
+|---|---|
+| Wrong setup code ×5, then a sixth try | "setup code does not match" five times (certificate verified each time), then `locked_out` with `retry_after` |
+| WPA3-Personal (SAE) | Joined: NetworkManager used `key_mgmt SAE FT-SAE`, `ieee80211w 2` (PMF required) |
+| Wrong Wi-Fi password, then the right one | Signed `wrong_password` (SAE shows it as an association failure, mapped correctly), retry in the same session, signed `ok` with IP and reachable router |
+| Finish | `bye` received; Bluetooth off afterwards |
+| No bond kept (Q4) | `bluetoothctl devices Paired` empty on both Pis after the session |
+| Reset | "Keymaker Wi-Fi" deleted, back to `unprovisioned`, attempt counter kept |
+| After a gateway reboot | Provisioning still works (needs `SecureConnections = on`, see below) |
+| MTU | Client uses the negotiated 517 |
+
+Found and fixed during the test (each in PROTOCOL.md, code and docs):
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Pairing refused | Linux refuses a bonding request on a non-bondable peripheral | Bondable while unprovisioned; bonds removed at disconnection and startup (Q4) |
+| Pairing waited for a click | The configurator desktop's agent (DisplayYesNo) handled the confirmation | The client registers its own NoInputNoOutput agent |
+| Status name not owned | The dpkg D-Bus trigger runs after postinst | postinst reloads D-Bus; the daemon fails fast |
+| Gateway never saw the connection | A new device arrives in `InterfacesAdded`, already connected | Watch `InterfacesAdded` too |
+| Certificate in M2 corrupted | An ATT value is at most 512 bytes; BlueZ truncates silently | Chunks capped at 512 bytes (PROTOCOL §2.4) |
+| INFO read stalled, later the link dropped mid-pairing | bluetoothd's MIDI plugin on the gateway read the configurator's PipeWire MIDI service and sent a security request | `bluetoothd --noplugin=midi` |
+| `finish` failed, bond left behind | Bluetooth powered off inside the write handler; `RemoveDevice` refused on a powered-off adapter | Power-off 1.5 s after `bye`, every device removed first |
+| Every Just Works link dropped after a reboot | Secure Connections Only mode admits only authenticated pairing; bluetoothd applies `only` only on a fresh adapter | `SecureConnections = on` (owner's decision, option A; PROTOCOL §2.5, §15) |
+| Advertising never resumed after some resets | Re-registering a registered GATT app gave `AlreadyExists`, taken as failure | Skip registration when already registered |
+
+Still open: the reset-twice-then-reboot recheck on the final build, and the
+full check on Arch.
