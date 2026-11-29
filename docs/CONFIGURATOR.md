@@ -147,6 +147,19 @@ configurator and the seam a GUI plugs into later.
 | `succeeded` | `device_id`, `ssid`, `ip`, `confirmed`, `receipt` (path) |
 | `failed` | `code`, `message`, and `attempts_left` / `retry_after` when known |
 
+**Driving it from a shell:** keep the password off the command line, where
+it would land in the shell history and briefly in `/proc`:
+
+```bash
+read -rs PSK
+printf '%s\n' '{"v":1,"answer":"label","label":"TETON:1;ID=3F9A2C;CODE=4821390756;"}' \
+  "{\"v\":1,\"answer\":\"password\",\"psk\":\"$PSK\"}" | keymaker --json --ssid Shrirang --security wpa3
+unset PSK
+```
+
+A real script reads the password from a protected file or a secret store and
+writes the answer line itself.
+
 **No secrets in events.** The code and the passwords arrive only on stdin and
 never appear on stdout; the program wipes its copies of answer lines after
 parsing. The end-to-end test checks the whole stdout and the receipt for the
@@ -273,3 +286,23 @@ Check:
 6. On a test gateway: `keymaker factory personalize` an identity, install it
    on Pi A (§6), restart `keymaker-gateway`, and provision with the new
    `label.txt`.
+
+### 8.1 Results (2026-11-29)
+
+All checks passed on two Raspberry Pi 5s (Raspberry Pi OS 13), packages from
+CI, WPA3-Personal network. The BlueZ radio worked on its first hardware run.
+
+| Check | Result |
+|---|---|
+| Wizard | scan, pairing, genuine-gateway check, network list (signal and security), WPA3 join, `✔ … is online`, receipt saved |
+| Network given (`--ssid --security --country`) | only the label and password asked; a wrong password is reported and retried |
+| Wrong setup code | `✘ Wrong setup code…` (the configurator detects the mismatch from the gateway's SPAKE2+ confirmation) |
+| No bond kept | `bluetoothctl devices Paired` empty on both Pis afterwards |
+| Setup window closed | `not_found` with the 15-minute hint; `keymaker-gateway open-window` makes it work again |
+| JSON mode | full event sequence, `confirmed: true`, exit 0, no code or password in the events |
+| Factory identity | `factory personalize` output installed on the gateway, provisioned with its own `label.txt` |
+| Reboot during the fail-safe | `rolled_back reboot before finish`, connection deleted |
+
+Lesson from the run: the label is typed without echo, so a typo shows up
+only as a refused format or a wrong code (which counts as an attempt). Echoing
+the parsed device ID back would help; not done yet.

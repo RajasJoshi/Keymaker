@@ -65,7 +65,7 @@ any change to bytes on the wire bumps the version.
 | 1 | Protocol spec, demo PKI, test vectors | done |
 | 2 | C++23 core (`keymaker_core`), simulated BLE link, safety tooling, CI | done (GitHub CI green on amd64 + arm64, 2026-11-28) |
 | 3 | Gateway agent: BlueZ and NetworkManager over GDBus/libnm, attempt-counter file, BLE link security per PROTOCOL §2.5, status interface for the gateway application (ARCHITECTURE §3), `docs/GATEWAY.md`, Python BLE test client on two Pi 5s, `teton-gateway` + `keymaker` `.deb` + SBOMs | done (two-Pi hardware test 2026-11-29, `docs/GATEWAY.md` §14.1); follow-ups: reset-twice-then-reboot recheck, Arch full check |
-| 4 | CLI configurator (provisioning engine, message catalogue, no-argument wizard, JSON mode; ARCHITECTURE §2), `factory personalize`, BlueZ pairing agent, private addresses; Matter-inspired: setup window and commit on `finish` with rollback, `get_result` (owner's decisions 2026-11-29) | **in progress** (owner started it 2026-11-29): all parts built and tested on the simulated link (`docs/CONFIGURATOR.md`); awaiting the owner's check and the two-Pi run (CONFIGURATOR.md §8) |
+| 4 | CLI configurator (provisioning engine, message catalogue, no-argument wizard, JSON mode; ARCHITECTURE §2), `factory personalize`, BlueZ pairing agent, private addresses; Matter-inspired: setup window and commit on `finish` with rollback, `get_result` (owner's decisions 2026-11-29) | done (two-Pi hardware test 2026-11-29, `docs/CONFIGURATOR.md` §8.1) |
 | 5 | CLI site profiles, CSV export, `verify-receipts`, `--loop` | not started |
 | 6 | Packaging + release workflow (amd64 + arm64, SBOM); desktop launcher, systemd units, D-Bus policy | not started |
 | 7 | Security / failure tests, evidence (including a `btmon` trace of link encryption, and no secrets in JSON mode / D-Bus / state file / journal) | not started |
@@ -74,10 +74,12 @@ any change to bytes on the wire bumps the version.
 
 ## Open items
 
-1. **Stage 3 follow-ups for the owner:** (a) the full check on Arch (needs
-   `pkgconf glib2 libnm systemd-libs dbus`); (b) on the final build: reset
-   twice, reboot the gateway, provision again. Optional: a second central
-   (phone) during a session; a WPA2/WPA3 transition network.
+1. **Follow-ups for the owner:** (a) the full check on Arch (needs
+   `pkgconf glib2 libnm systemd-libs dbus`); (b) confirm that `keymaker` is
+   now built per architecture instead of `all` (binding decision, Packaging).
+   Optional: a second central (phone) during a session; a WPA2/WPA3
+   transition network; echo the parsed device ID after the label is typed
+   (CONFIGURATOR.md §8.1).
 2. Suggestions accepted for later, not started:
    * Stage 6: sign the `.deb` packages or apt repository, and publish build
      attestations next to the SBOM.

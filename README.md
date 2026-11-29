@@ -31,7 +31,7 @@ gateway then joins a real WPA2/WPA3 network and returns a signed result.
 | 1 | Protocol spec, demo PKI, test vectors | ✅ |
 | 2 | C++23 protocol core, simulated BLE link, safety tooling, CI | ✅ |
 | 3 | Gateway agent (BlueZ, NetworkManager), `teton-gateway` + `keymaker` `.deb` + SBOMs | ✅ (verified on two Pi 5s) |
-| 4 | Configurator CLI (wizard, JSON mode), factory personalisation, setup window and commit on finish | 🔧 built and tested on the simulated link; awaiting the two-Pi run |
+| 4 | Configurator CLI (wizard, JSON mode), factory personalisation, setup window and commit on finish | ✅ (verified on two Pi 5s) |
 | 5 | CLI site profiles, CSV export, receipt verification, batch `--loop` | ⏳ |
 | 6 | `.deb` packaging + release workflow (amd64 + arm64, SBOM) | ⏳ |
 | 7 | Security / failure tests, evidence | ⏳ |
