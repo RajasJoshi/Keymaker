@@ -104,6 +104,18 @@ std::string option_object(GVariant* options, const char* key) {
     }
     return {};
 }
+/// RemoveDevice for a device that is already gone. Two removals can race at
+/// the end of a session (the disconnection handler and the power-off sweep);
+/// the second one finding nothing is the intended outcome, not an error.
+bool already_removed(const std::string& what, const GError* e) {
+    if (what != "org.bluez.Adapter1.RemoveDevice" || e == nullptr) {
+        return false;
+    }
+    gchar* remote = g_dbus_error_get_remote_error(e);
+    const bool gone = remote != nullptr && std::string_view(remote) == "org.bluez.Error.DoesNotExist";
+    g_free(remote);
+    return gone;
+}
 std::size_t option_u16(GVariant* options, const char* key, std::size_t fallback) {
     guint16 v = 0;
     if (g_variant_lookup(options, key, "q", &v) == TRUE) { // NOLINT(cppcoreguidelines-pro-type-vararg)
@@ -153,7 +165,7 @@ struct Bluez::Impl {
                 GError* raw = nullptr;
                 const VariantPtr reply(g_dbus_connection_call_finish(G_DBUS_CONNECTION(src), res, &raw));
                 const ErrorPtr err(raw);
-                if (err) {
+                if (err && !already_removed(c->what, err.get())) {
                     log("bluez_error", c->what + ": " + message(err.get()));
                 }
                 if (c->done != nullptr) {
@@ -264,6 +276,14 @@ struct Bluez::Impl {
             const VariantPtr o(options);
             const std::string device = option_object(o.get(), "device");
             const std::size_t mtu = option_u16(o.get(), "mtu", 23);
+            if (option_u16(o.get(), "offset", 0) != 0) {
+                // A chunk always fits one ATT write (PROTOCOL §2.4); a long
+                // (prepared) write would arrive in pieces we must not treat
+                // as separate chunks.
+                g_dbus_method_invocation_return_dbus_error(inv, "org.bluez.Error.InvalidOffset",
+                                                           "chunks fit one write");
+                return;
+            }
             if (events->on_write(device, variant_bytes(v.get()), mtu)) {
                 g_dbus_method_invocation_return_value(inv, nullptr);
             } else {
@@ -457,7 +477,7 @@ void remove_devices(GDBusConnection* bus, const std::string& adapter_path, bool 
                                                           "RemoveDevice", params, nullptr, G_DBUS_CALL_FLAGS_NONE,
                                                           kCallTimeoutMs, nullptr, &rm_raw));
         const ErrorPtr rm_err(rm_raw);
-        if (rm_err) {
+        if (rm_err && !already_removed("org.bluez.Adapter1.RemoveDevice", rm_err.get())) {
             log("bluez_error", "RemoveDevice: " + message(rm_err.get()));
         } else if (!every) {
             log("removed_leftover_bond", dev);
@@ -580,6 +600,14 @@ void Bluez::set_powered(bool on) {
                                                    g_variant_new_uint32(0));
                                 self->set_property(self->adapter_path, "org.bluez.Adapter1", "Pairable",
                                                    g_variant_new_boolean(TRUE));
+                                // Already registered (a reset while unprovisioned, or
+                                // within the power-off delay): registering again fails
+                                // with AlreadyExists, and treating that as "not
+                                // registered" stopped advertising for good.
+                                if (self->app_registered) {
+                                    self->register_advertisement();
+                                    return;
+                                }
                                 self->call(self->adapter_path, "org.bluez.GattManager1", "RegisterApplication",
                                            g_variant_new("(o@a{sv})", kAppPath, // NOLINT
                                                          g_variant_new_array(G_VARIANT_TYPE("{sv}"), nullptr, 0)),

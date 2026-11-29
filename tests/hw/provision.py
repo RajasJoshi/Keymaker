@@ -171,13 +171,25 @@ class Link:
                 return msg
 
 
+def negotiated_mtu(client) -> int:
+    """The ATT MTU BlueZ negotiated. bleak's mtu_size says 23 unless asked to
+    acquire it, which cut every message into 20-byte writes. BlueZ (5.62+)
+    publishes the MTU on each characteristic, and bleak exposes it as
+    max_write_without_response_size (MTU - 3); fall back to the minimum."""
+    try:
+        size = client.services.get_characteristic(RX).max_write_without_response_size
+        return max(23, min(517, int(size) + 3))
+    except Exception:  # noqa: BLE001 - older bleak/BlueZ: the safe minimum
+        return 23
+
+
 class BleLink(Link):
     """Real BLE through bleak/BlueZ: write RX with response, notifications on TX."""
 
     def __init__(self, client) -> None:  # bleak.BleakClient
         super().__init__()
         self.client = client
-        self.mtu = client.mtu_size
+        self.mtu = negotiated_mtu(client)
 
     async def start(self) -> None:
         await self.client.start_notify(TX, lambda _c, data: self.queue.put_nowait(bytes(data)))
@@ -354,7 +366,7 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
         raise Fail(f"{name} not found (is it unprovisioned and in range?)")
     async with BleakClient(dev) as client:
         try:
-            step(f"connected to {dev.address}, MTU {client.mtu_size}")
+            step(f"connected to {dev.address}, MTU {negotiated_mtu(client)}")
             if not args.no_pair:
                 try:
                     # Just Works, no prompt (PROTOCOL §2.5). Bounded: after a refused

@@ -16,12 +16,14 @@
 #include "regdomain.hpp"
 #include "status.hpp"
 
+#include <charconv>
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <glib-unix.h>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <systemd/sd-daemon.h>
@@ -224,7 +226,17 @@ int run_daemon() {
     }
     Config cfg;
     if (const std::string hours = setting("retry_window_hours"); !hours.empty()) {
-        cfg.retry_window_ms = std::stoull(hours) * 3600 * 1000;
+        // from_chars, not stoull: no exceptions (a typo must not abort the
+        // daemon), and a bound so the multiplication cannot overflow.
+        constexpr std::uint64_t kMaxHours = 24ULL * 365;
+        std::uint64_t h = 0;
+        const char* const last = std::to_address(hours.cend()); // no raw pointer arithmetic (Safe Buffers)
+        const auto [end, ec] = std::from_chars(hours.data(), last, h);
+        if (ec == std::errc{} && end == last && h >= 1 && h <= kMaxHours) {
+            cfg.retry_window_ms = h * 3600 * 1000;
+        } else {
+            log("config_error", "retry_window_hours must be 1-8760; using the default 24");
+        }
     }
     FileAttemptStore attempts(state_dir / "attempts.json");
     FileStateStore store(state_dir / "state.json");
