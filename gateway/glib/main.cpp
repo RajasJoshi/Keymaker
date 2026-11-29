@@ -239,13 +239,19 @@ int run_daemon() {
     }
     GMainLoop* loop = g_main_loop_new(nullptr, FALSE);
     Daemon daemon(agent);
+    // The status service first: if its bus name cannot be taken, stop before
+    // anything is registered with bluetoothd (systemd restarts us).
+    auto status = StatusService::create(bus.get(), daemon, run_dir / "state.json", KEYMAKER_VERSION);
+    if (!status) {
+        log("fatal", status.error().message());
+        print_line(stderr, "keymaker-gateway: " + status.error().message());
+        g_main_loop_unref(loop);
+        return 1;
+    }
     auto bluez = Bluez::create(bus.get(), (*identity)->device_id, setting("adapter"), daemon);
     auto nm = Nm::create(setting("wifi_interface"), daemon);
-    auto status = StatusService::create(bus.get(), daemon, run_dir / "state.json", KEYMAKER_VERSION);
-    if (!bluez || !nm || !status) {
-        const Error& e =
-            !bluez ? bluez.error()
-                   : (!nm ? nm.error() : status.error()); // NOLINT(readability-avoid-nested-conditional-operator)
+    if (!bluez || !nm) {
+        const Error& e = !bluez ? bluez.error() : nm.error();
         log("fatal", e.message());
         print_line(stderr, "keymaker-gateway: " + e.message());
         g_main_loop_unref(loop);

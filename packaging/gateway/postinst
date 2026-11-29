@@ -16,6 +16,11 @@ if [ "$1" = configure ]; then
         echo "teton-gateway: installed the DEMO identity Teton-3F9A2C (setup code 48213-90756)"
     fi
     systemctl daemon-reload || true
+    # Load our D-Bus policy before the agent starts. dpkg runs the dbus
+    # package's reload trigger only after this script, and without the policy
+    # the agent may not own com.example.Keymaker1 (it then exits and systemd
+    # retries, but a fresh install should work first time).
+    systemctl reload dbus.service 2>/dev/null || true
     # Restart bluetoothd so the Secure-Connections-only settings apply now.
     systemctl try-restart bluetooth.service || true
     systemctl enable keymaker-gateway.service || true

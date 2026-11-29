@@ -380,6 +380,50 @@ Result<std::string> find_adapter(GDBusConnection* bus, const std::string& name) 
     return found;
 }
 
+/// Remove every device under the adapter that is paired or bonded: bonds a
+/// crash or power cut left behind mid-session (PROTOCOL §2.5). Synchronous is
+/// safe here: nothing of ours is registered with bluetoothd yet, so it cannot
+/// call back into us.
+void remove_leftover_bonds(GDBusConnection* bus, const std::string& adapter_path) {
+    GError* raw = nullptr;
+    const VariantPtr reply(g_dbus_connection_call_sync(bus, kBluez, "/", "org.freedesktop.DBus.ObjectManager",
+                                                       "GetManagedObjects", nullptr, G_VARIANT_TYPE("(a{oa{sa{sv}}})"),
+                                                       G_DBUS_CALL_FLAGS_NONE, kCallTimeoutMs, nullptr, &raw));
+    const ErrorPtr err(raw);
+    if (!reply) {
+        return; // find_adapter just succeeded; a failure here only skips the clean-up
+    }
+    GVariantIter* objects = nullptr;
+    g_variant_get(reply.get(), "(a{oa{sa{sv}}})", &objects); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    const gchar* path = nullptr;
+    GVariant* ifaces = nullptr;
+    std::vector<std::string> leftovers;
+    while (g_variant_iter_next(objects, "{&o@a{sa{sv}}}", &path, &ifaces) == TRUE) { // NOLINT
+        const VariantPtr owned(ifaces);
+        const VariantPtr device(g_variant_lookup_value(owned.get(), "org.bluez.Device1", nullptr));
+        if (!device || !std::string_view(path).starts_with(adapter_path + "/")) {
+            continue;
+        }
+        gboolean paired = FALSE;
+        gboolean bonded = FALSE;
+        (void)g_variant_lookup(device.get(), "Paired", "b", &paired); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        (void)g_variant_lookup(device.get(), "Bonded", "b", &bonded); // NOLINT(cppcoreguidelines-pro-type-vararg)
+        if (paired == TRUE || bonded == TRUE) {
+            leftovers.emplace_back(path);
+        }
+    }
+    g_variant_iter_free(objects);
+    for (const std::string& dev : leftovers) {
+        GError* rm_raw = nullptr;
+        const VariantPtr done(g_dbus_connection_call_sync(bus, kBluez, adapter_path.c_str(), "org.bluez.Adapter1",
+                                                          "RemoveDevice", g_variant_new("(o)", dev.c_str()), nullptr,
+                                                          G_DBUS_CALL_FLAGS_NONE, kCallTimeoutMs, nullptr, // NOLINT
+                                                          &rm_raw));
+        const ErrorPtr rm_err(rm_raw);
+        log(rm_err ? "bluez_error" : "removed_leftover_bond", rm_err ? "RemoveDevice: " + message(rm_err.get()) : dev);
+    }
+}
+
 } // namespace
 
 Bluez::Bluez(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -390,6 +434,7 @@ Result<std::unique_ptr<Bluez>> Bluez::create(GDBusConnection* bus, std::string d
     if (!path) {
         return fail(path.error());
     }
+    remove_leftover_bonds(bus, *path);
     auto impl = std::make_unique<Impl>();
     impl->bus = bus;
     impl->device_id = std::move(device_id);
@@ -455,11 +500,18 @@ Bluez::~Bluez() {
 void Bluez::set_powered(bool on) {
     impl_->want_powered = on;
     if (on) {
-        // Power on, not bondable (PROTOCOL §2.5), then register the GATT app.
+        // Power on, bondable without a timeout, then register the GATT app.
+        // Bondable because a configurator's BlueZ asks to bond and Linux
+        // refuses that pairing outright on a non-bondable peripheral (Stage 3
+        // hardware test). No bond is kept: the agent lets only the current
+        // session's configurator pair, and its device and keys are removed
+        // when it disconnects (PROTOCOL §2.5, GATEWAY.md §4.2).
         impl_->set_property(impl_->adapter_path, "org.bluez.Adapter1", "Powered", g_variant_new_boolean(TRUE),
                             [](Impl* self, bool /*ok*/) {
+                                self->set_property(self->adapter_path, "org.bluez.Adapter1", "PairableTimeout",
+                                                   g_variant_new_uint32(0));
                                 self->set_property(self->adapter_path, "org.bluez.Adapter1", "Pairable",
-                                                   g_variant_new_boolean(FALSE));
+                                                   g_variant_new_boolean(TRUE));
                                 self->call(self->adapter_path, "org.bluez.GattManager1", "RegisterApplication",
                                            g_variant_new("(o@a{sv})", kAppPath, // NOLINT
                                                          g_variant_new_array(G_VARIANT_TYPE("{sv}"), nullptr, 0)),

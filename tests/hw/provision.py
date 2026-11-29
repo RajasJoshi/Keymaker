@@ -338,18 +338,33 @@ async def provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | Non
     if dev is None:
         raise Fail(f"{name} not found (is it unprovisioned and in range?)")
     async with BleakClient(dev) as client:
-        step(f"connected to {dev.address}, MTU {client.mtu_size}")
-        if not args.no_pair:
-            await client.pair()  # Just Works, no prompt (PROTOCOL §2.5)
-            step("paired (LE Secure Connections, Just Works)")
-        info = json.loads(await client.read_gatt_char(INFO))
-        step(f"INFO: {info}")
-        if info.get("state") != "unprovisioned":
-            raise Fail(f"gateway state is {info.get('state')!r}")
-        link = BleLink(client)
-        await link.start()
-        return await run_session(link, args.label, args.ca, args.ssid, args.security, args.country, args.hidden,
-                                 psk, wrong_psk)
+        try:
+            step(f"connected to {dev.address}, MTU {client.mtu_size}")
+            if not args.no_pair:
+                try:
+                    # Just Works, no prompt (PROTOCOL §2.5). Bounded: after a refused
+                    # pairing bleak's pair() can wait forever (first Pi test).
+                    await asyncio.wait_for(client.pair(), timeout=30)
+                except asyncio.TimeoutError:
+                    raise Fail("pairing timed out after 30 s (refused by the gateway?)") from None
+                except Exception as e:  # noqa: BLE001 - BleakDBusError and friends: report, do not trace back
+                    raise Fail(f"pairing failed: {e}") from None
+                step("paired (LE Secure Connections, Just Works)")
+            info = json.loads(await client.read_gatt_char(INFO))
+            step(f"INFO: {info}")
+            if info.get("state") != "unprovisioned":
+                raise Fail(f"gateway state is {info.get('state')!r}")
+            link = BleLink(client)
+            await link.start()
+            return await run_session(link, args.label, args.ca, args.ssid, args.security, args.country,
+                                     args.hidden, psk, wrong_psk)
+        finally:
+            # PROTOCOL §2.5: the configurator keeps no bond either. Removing the
+            # device also disconnects; best effort, there is nothing to keep.
+            try:
+                await client.unpair()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def main() -> int:

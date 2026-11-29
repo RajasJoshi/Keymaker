@@ -133,6 +133,15 @@ TEST(GatewayDbus, StatusPropertiesStateFileAndResetPermission) {
         EXPECT_STREQ(remote.get(), "org.freedesktop.DBus.Error.AccessDenied");
         EXPECT_EQ(events.resets, 0) << "an unauthorised caller must not reset the gateway";
     }
+    // A second agent cannot take the name: create() fails, so the process
+    // exits and systemd retries, instead of running without its status service.
+    {
+        const ObjectPtr<GDBusConnection> other = new_session_connection();
+        Events other_events;
+        auto second = StatusService::create(other.get(), other_events, dir / "state2.json", "test");
+        ASSERT_FALSE(second.has_value());
+        EXPECT_NE(second.error().message().find("owned by another process"), std::string::npos);
+    }
     svc.reset();
     fs::remove_all(dir);
 }

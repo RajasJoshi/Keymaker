@@ -161,7 +161,7 @@ gateway.
 | LE Secure Connections only | `[General] SecureConnections = only` | Stage 7 `btmon` trace; a pairing attempt with Secure Connections disabled on the test Pi must fail |
 | Just Works, gateway `NoInputNoOutput` | The agent registers an `org.bluez.Agent1` with capability `NoInputNoOutput` as the default agent. Its `RequestAuthorization` accepts a pairing only while no session is running (it also refuses a second configurator, §4.3) | test client pairs with no prompt on either Pi |
 | 16-byte encryption key | `[GATT] KeySize = 16`: attribute access on a shorter key is refused | Stage 7 `btmon` trace shows the key size |
-| No bonding | `Adapter1.Pairable = false` (not bondable), `[General] JustWorksRepairing = never`, and `Adapter1.RemoveDevice()` after every disconnection | **To verify on the Pis in Stage 3:** whether the kernel refuses or downgrades a central that asks to bond when the gateway is not bondable. If it refuses, the gateway stays bondable during a session and relies on `RemoveDevice()`; §14 Q4 |
+| No bond kept | `Adapter1.Pairable = true` with `PairableTimeout = 0` while unprovisioned (the Stage 3 hardware test showed Linux refuses pairing from a central that asks to bond when the gateway is not bondable, and BlueZ asks to bond by default; §14 Q4). The agent's `RequestAuthorization` admits only the current session's configurator. `Adapter1.RemoveDevice()` after every disconnection deletes the device and its keys, and at startup the agent removes any paired or bonded device a crash left behind (`removed_leftover_bond` in the journal). `[General] JustWorksRepairing = never` | Pi test: pairing succeeds with a default (bondable) configurator; after the session `bluetoothctl devices Paired` on the gateway lists nothing |
 | Encrypted characteristics | `encrypt-*` flags (§4.1) | test client: reading INFO before pairing must fail |
 
 ### 4.3 Only one configurator at a time (PROTOCOL §2.3)
@@ -342,6 +342,13 @@ bus without a restart (a crash), the agent exits with an error and
 `Restart=on-failure` brings it back. Either way it registers everything again
 from its persisted state.
 
+**If the status name cannot be taken at startup** (the D-Bus policy is not
+loaded yet, or a second agent runs), the agent exits with an error before
+registering anything with bluetoothd, and systemd retries five seconds later.
+It never runs without its status service. `postinst` reloads the D-Bus
+configuration before starting the agent, because dpkg runs the dbus reload
+trigger only after `postinst`; the first Pi install hit exactly that race.
+
 ## 10. Command line
 
 | Command | Does |
@@ -423,8 +430,10 @@ Then check, and report:
 2. **Second configurator:** while a session runs, start a second client (or
    `bluetoothctl connect`) from another device: it is refused, the first
    session completes.
-3. **Bonding (§14 Q4):** whether pairing succeeds with the gateway not
-   bondable (if `client.pair()` fails, try `--no-pair` and report both).
+3. **Bonding (§14 Q4, answered):** pairing succeeds with Pi B left at its
+   default (bondable), and after the session `bluetoothctl devices Paired`
+   lists nothing on either Pi. The first test, with the gateway not bondable,
+   failed with `AuthenticationFailed`.
 4. **WPA2/WPA3 transition network:** whether `--security wpa2/wpa3` joins it
    with SAE (`nmcli -f 802-11-wireless-security connection show "Keymaker Wi-Fi"`).
 5. **Reset:** `sudo keymaker-gateway reset` on Pi A: advertising again,
@@ -510,6 +519,6 @@ one label provision every gateway.
 | Q1 | Replace "second connection receives `error/busy`" with §4.3 (no advertising during a session, pairing refused, ATT error and INFO `busy`)? This changes PROTOCOL §2.3 | Yes: the current wording cannot be implemented on BlueZ without disturbing the active session |
 | Q2 | Ship the `bluetooth.service` drop-in that makes `bluetoothd` use Keymaker's config (Secure Connections only, key size 16) for the whole gateway? | Yes: it is a dedicated gateway, and the alternative is editing a file owned by the `bluez` package |
 | Q3 | Keep the country code? It needs `CAP_NET_ADMIN` and netlink code (libnl or raw generic netlink), and re-applying at boot | Keep it, with raw generic netlink (no new library), only `NL80211_CMD_REQ_SET_REG` |
-| Q4 | If the kernel refuses pairing from a central that asks to bond while the gateway is not bondable: allow bonding during a session and remove the pairing at every disconnection? | Yes, as the fallback; decided after testing on the Pis |
+| Q4 | If the kernel refuses pairing from a central that asks to bond while the gateway is not bondable: allow bonding during a session and remove the pairing at every disconnection? | Yes, as the fallback. **Settled by the Pi test (2026-11-29):** the kernel refuses (`AuthenticationFailed` on the configurator), so the gateway is bondable while unprovisioned, removes every bond at disconnection and at startup, and the test client removes the gateway after each session (PROTOCOL §2.5) |
 | Q5 | Should `Reset()` keep the attempt counter? | Keep it: otherwise reset plus five guesses, repeated, bypasses the lockout for anyone who can call `Reset()` |
 | Q6 | Build packages for both Ubuntu 24.04 and Debian 13 (four `.deb` files)? | Yes (§13.1) |

@@ -10,7 +10,10 @@ two configurator checks explicit: plaintext errors are refused once the
 channel is open, §8, and certificates with an unrecognised critical
 extension are rejected, §4.4. Stage 3 changed how a second configurator is
 refused, §2.3: the device no longer sends it a `busy` error message, because
-a notification would also reach the configurator in session. After stage 3,
+a notification would also reach the configurator in session. The Stage 3
+hardware test showed that Linux refuses pairing from a configurator that asks
+to bond when the gateway is not bondable, so the gateway is now bondable while
+unprovisioned and deletes every bond itself, §2.5. After stage 3,
 the setup code grew from 8 to 10 digits, §6 and §10, and the registration
 record is derived with scrypt instead of PBKDF2, §4.1, so that a stolen record
 is far more expensive to turn back into the code. Both change the record, the
@@ -111,7 +114,7 @@ payload length            <= ATT_MTU - 3 - 1
 | Pairing | **LE Secure Connections only** on both sides (Secure Connections Only mode; BlueZ `SecureConnections = only`). LE Legacy Pairing is refused | A recorded legacy pairing can be brute-forced offline; allowing it at all opens downgrade attacks |
 | Association model | **Just Works**. Gateway IO capability `NoInputNoOutput`; the configurator registers its own BlueZ agent with `NoInputNoOutput`, so no pairing dialog appears | The gateway has no display or keypad |
 | Encryption key size | **16 bytes**; a shorter negotiated key is refused | Prevents key-size downgrade |
-| Bonding | **None.** The gateway is not bondable, neither side stores a long-term key, every session pairs afresh, and re-pairing is never silently accepted (BlueZ `JustWorksRepairing = never`) | Nothing reusable is left behind on either side |
+| Bonding | **No bond is kept.** A configurator's BlueZ asks to bond by default, and Linux refuses such a pairing outright when the peripheral is not bondable, so the gateway is bondable while unprovisioned. It accepts pairing only from the configurator of the current session, and deletes that device and its keys when it disconnects; at startup it also deletes any bond left by a crash. The configurator removes the gateway after the session. Every session pairs afresh, and re-pairing is never silently accepted (BlueZ `JustWorksRepairing = never`) | Nothing reusable is left behind on either side |
 | Configurator address | Configurators SHOULD use resolvable private addresses (BlueZ `Privacy`) | A technician's laptop cannot be tracked between sites by a fixed address |
 
 **Forbidden:** Passkey Entry with a static or label-derived passkey. A recorded

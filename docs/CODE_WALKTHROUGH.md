@@ -1690,6 +1690,13 @@ idea as `ossl.hpp`. Pointer/length interop is fenced in three helpers
   everything from the persisted state. Planned restarts are propagated by
   `PartOf=` in the unit. Restarting the whole agent is simpler and safer than
   re-registering piecemeal inside a running process.
+* **Taking the status name.** `StatusService::create()` calls the bus
+  daemon's `RequestName` synchronously (do not queue) and fails unless the
+  agent becomes the primary owner, so a denied name (policy not loaded yet,
+  or a second agent) stops startup with exit code 1 instead of leaving the
+  agent running without its status service. On failure it unregisters the
+  object it exported, which points at memory that is about to be freed. The
+  daemon creates the status service before registering with bluetoothd.
 
 ### 20.5 Packaging (`packaging/`)
 
@@ -1717,6 +1724,10 @@ test client against the real agent: `tests/sim/sim_gateway.cpp` drives
 `Gateway.PythonConfiguratorOverSim` ctest has `tests/hw/provision.py --sim`
 provision it (wrong password, then right, signed results verified). So the
 Python client is known to agree with the agent before the Pis are involved. GATEWAY.md §12.1 is the test
-procedure; the points it must settle are: pairing with a non-bondable gateway
-(§14 Q4), SAE on a WPA2/WPA3 network through a `wpa-psk` profile, the busy
-behaviour against a second real central, and the reset.
+procedure; the points it must settle are: SAE on a WPA2/WPA3 network through
+a `wpa-psk` profile, the busy behaviour against a second real central, and
+the reset. Bonding (§14 Q4) is settled: the first Pi run showed Linux refuses
+pairing from a configurator that asks to bond while the gateway is not
+bondable, so `Bluez::set_powered` now makes the adapter bondable (no
+timeout), `remove_leftover_bonds()` deletes paired devices at startup, and
+`RemoveDevice()` still runs at every disconnection.

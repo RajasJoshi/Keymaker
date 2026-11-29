@@ -89,7 +89,7 @@ struct StatusService::Impl {
     std::string version;
     NodeInfoPtr node;
     guint registration = 0;
-    guint owner = 0;
+    bool owns_name = false;
     StatusSnapshot status;
     bool published = false;
 
@@ -196,10 +196,32 @@ Result<std::unique_ptr<StatusService>> StatusService::create(GDBusConnection* bu
         const ErrorPtr err(raw);
         return fail(ErrorKind::Io, std::string("export ") + kStatusPath + ": " + message(err.get()));
     }
-    impl->owner = g_bus_own_name_on_connection(
-        bus, kStatusName, G_BUS_NAME_OWNER_FLAGS_NONE, nullptr,
-        [](GDBusConnection* /*c*/, const gchar* name, gpointer /*d*/) { log("status_name_lost", name); }, nullptr,
-        nullptr);
+    // Take the name now and synchronously, so that failing to get it stops
+    // startup and systemd restarts us (Restart=on-failure), instead of the
+    // agent running without its status service. It fails when the bus policy
+    // is not loaded yet (a fresh install races the dbus reload trigger) or
+    // when a second agent already runs. A call to the bus daemon itself never
+    // calls back into us, so it cannot deadlock.
+    constexpr guint32 kDoNotQueue = 4;   // DBUS_NAME_FLAG_DO_NOT_QUEUE
+    constexpr guint32 kPrimaryOwner = 1; // DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER
+    const VariantPtr reply(
+        g_dbus_connection_call_sync(bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                                    "RequestName", g_variant_new("(su)", kStatusName, kDoNotQueue), // NOLINT
+                                    G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 5000, nullptr, &raw));
+    const ErrorPtr err(raw);
+    guint32 result = 0;
+    if (reply) {
+        g_variant_get(reply.get(), "(u)", &result); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    }
+    if (result != kPrimaryOwner) {
+        // The exported object points at impl, which is about to be freed.
+        g_dbus_connection_unregister_object(bus, impl->registration);
+        return fail(ErrorKind::Io, !reply
+                                       ? std::string("cannot own ") + kStatusName + ": " + message(err.get())
+                                       : std::string(kStatusName) + " is owned by another process (a second agent?)");
+    }
+    impl->owns_name = true;
+    log("status_ready", kStatusName);
     return std::unique_ptr<StatusService>(new StatusService(std::move(impl))); // private constructor
 }
 
@@ -207,8 +229,10 @@ StatusService::~StatusService() {
     if (!impl_) {
         return;
     }
-    if (impl_->owner != 0) {
-        g_bus_unown_name(impl_->owner);
+    if (impl_->owns_name) { // fire and forget: closing the connection would release it too
+        g_dbus_connection_call(impl_->bus, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                               "ReleaseName", g_variant_new("(s)", kStatusName), nullptr, // NOLINT
+                               G_DBUS_CALL_FLAGS_NONE, -1, nullptr, nullptr, nullptr);
     }
     if (impl_->registration != 0) {
         g_dbus_connection_unregister_object(impl_->bus, impl_->registration);
