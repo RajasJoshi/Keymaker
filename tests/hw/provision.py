@@ -243,7 +243,8 @@ class SimLink(Link):
 # ----------------------------------------------------------------- the session
 
 async def run_session(link: Link, label: str, ca_path: str, ssid: str, security: str, country: str | None,
-                      hidden: bool, psk: str, wrong_psk: str | None, resume: bool = False) -> dict:
+                      hidden: bool, psk: str, wrong_psk: str | None, resume: bool = False,
+                      no_finish: bool = False) -> dict:
     """The configurator side of PROTOCOL §4-§7 over any Link. Returns the
     verified signed result body of the successful set_wifi, or with `resume`
     of the gateway's pending result fetched with get_result (§7.6)."""
@@ -333,6 +334,10 @@ async def run_session(link: Link, label: str, ca_path: str, ssid: str, security:
     result = await set_wifi(psk)
     if not result["ok"]:
         raise Fail(f"gateway could not join: {result.get('reason')}")
+    if no_finish:
+        # Test only: behave like a link lost before finish (PROTOCOL §7.4).
+        raise Fail("stopped before finish (--no-finish): the gateway now holds a pending join; "
+                   "run with --resume within 5 minutes, or it rolls back")
 
     return await finish(link, chan, result)
 
@@ -358,7 +363,7 @@ async def provision_sim(args: argparse.Namespace, psk: str, wrong_psk: str | Non
     step(f"connected to simulated {link.name}, MTU {link.mtu}")
     try:
         return await run_session(link, args.label, args.ca, args.ssid, args.security, args.country, args.hidden,
-                                 psk, wrong_psk, args.resume)
+                                 psk, wrong_psk, args.resume, args.no_finish)
     finally:
         await link.close()
 
@@ -410,7 +415,7 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
             link = BleLink(client)
             await link.start()
             return await run_session(link, args.label, args.ca, args.ssid, args.security, args.country,
-                                     args.hidden, psk, wrong_psk, args.resume)
+                                     args.hidden, psk, wrong_psk, args.resume, args.no_finish)
         finally:
             # PROTOCOL §2.5: the configurator keeps no bond either. Removing the
             # device also disconnects; best effort, there is nothing to keep.
@@ -430,6 +435,8 @@ def main() -> int:
     ap.add_argument("--wrong-password-first", action="store_true", help="send a wrong password first (retry test)")
     ap.add_argument("--resume", action="store_true",
                     help="confirm an earlier join whose bye was lost: get_result, then finish (PROTOCOL §7.4, §7.6)")
+    ap.add_argument("--no-finish", action="store_true",
+                    help="test only: stop after the signed success without sending finish (rollback / --resume test)")
     ap.add_argument("--no-pair", action="store_true", help="skip explicit pairing (BlueZ pairs on first access)")
     ca = next((p for p in (HERE / "teton-demo-root-ca.crt", ROOT / "demo/pki/teton-demo-root-ca.crt") if p.exists()),
               ROOT / "demo/pki/teton-demo-root-ca.crt")
