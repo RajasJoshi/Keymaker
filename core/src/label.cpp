@@ -1,6 +1,7 @@
 #include "keymaker/label.hpp"
 
 #include "keymaker/constants.hpp"
+#include "keymaker/crypto.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -32,6 +33,22 @@ Result<SetupCode> SetupCode::parse(std::string_view text) {
     }
     if (digits.size() != kSetupCodeDigits) {
         return fail(ErrorKind::Invalid, "setup code must be 10 digits, like 12345-67890");
+    }
+    return SetupCode(Secret(as_chars(digits)));
+}
+
+SetupCode SetupCode::random() {
+    SecureBytes digits;
+    digits.reserve(kSetupCodeDigits);
+    while (digits.size() < kSetupCodeDigits) {
+        SecretArray<16> pool;
+        crypto::os_random(pool.bytes);
+        for (const std::uint8_t b : pool.bytes) {
+            // Rejection sampling: 250 = 25 * 10, so b % 10 is uniform for b < 250.
+            if (b < 250 && digits.size() < kSetupCodeDigits) {
+                digits.push_back(static_cast<std::uint8_t>('0' + (b % 10)));
+            }
+        }
     }
     return SetupCode(Secret(as_chars(digits)));
 }

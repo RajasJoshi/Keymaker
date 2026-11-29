@@ -82,6 +82,7 @@ Result<Actions> Agent::start(Clock now) {
             out.emplace_back(DeleteWifi{.connection_uuid = *state_.pending_uuid});
             out.emplace_back(Log{.event = "rolled_back", .detail = "reboot before finish"});
             state_.pending_uuid.reset();
+            state_.last_result.reset();
             persist(out);
         }
         window_until_ms_ = now.mono_ms + cfg_.setup_window_ms;
@@ -170,7 +171,11 @@ void Agent::roll_back(const std::string& why, Actions& out) {
     out.emplace_back(DeleteWifi{.connection_uuid = pending_->uuid});
     out.emplace_back(Log{.event = "rolled_back", .detail = why});
     pending_.reset();
-    last_sent_result_.reset(); // the pending result is dropped with it
+    // The pending result is dropped with it (PROTOCOL §7.4), also from the
+    // status interface: LastResult must not show a success for a network
+    // the gateway no longer has.
+    last_sent_result_.reset();
+    state_.last_result.reset();
     state_.pending_uuid.reset();
     persist(out);
 }

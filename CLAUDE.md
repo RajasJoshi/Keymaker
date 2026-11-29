@@ -46,7 +46,7 @@ then the docs listed at the end of this file.
 | Language / toolchain | C++23, Clang >= 19 (owner builds with Clang 23 on Arch), OpenSSL 3.x / 4.x, nlohmann_json, GoogleTest, CMake presets + Ninja |
 | Configurator | CLI for v1 (guided wizard + JSON mode, `docs/ARCHITECTURE.md` §2). A GUI may be added only after Stage 8, as a separate front end over the JSON mode. No Android |
 | Gateway | Raspberry Pi 5 (Debian 13 Trixie / Raspberry Pi OS 13) and Ubuntu 24.04; BlueZ, NetworkManager (libnm) and the agent's status service all over GDBus (GLib), one process, one main loop; agent runs as a dedicated `keymaker` user (owner's decision 2026-11-28: sdbus-c++ dropped because Ubuntu 24.04 has 1.4 and Debian 13 has 2.1, incompatible). The gateway's own application (a demo stand-in; add no real product details) integrates through the agent's status interface (D-Bus, state file, systemd target; `docs/ARCHITECTURE.md` §3), never by linking the provisioning code |
-| Packaging | `.deb` for amd64 and arm64, built by GitHub Actions, with SBOM. One package per device (owner's decision 2026-11-28): `teton-gateway` (the gateway; ships one common public demo identity for now) and `keymaker` (the provisioning device, architecture `all`). Naming: Teton = the gateway, Keymaker = the provisioning device |
+| Packaging | `.deb` for amd64 and arm64, built by GitHub Actions, with SBOM. One package per device (owner's decision 2026-11-28): `teton-gateway` (the gateway; ships one common public demo identity for now) and `keymaker` (the provisioning device). `keymaker` was architecture `all` while it held only the Python client; with the C++ CLI (Stage 4) it is built per distribution and architecture like `teton-gateway` (**awaiting the owner's confirmation**). Naming: Teton = the gateway, Keymaker = the provisioning device |
 | Handshake | SPAKE2+ (RFC 9383, P256-SHA256-HKDF-HMAC-SHA256) **plus** the device certificate. Record derived with scrypt (N = 2^17, r = 8, p = 1) from a 10-digit setup code (owner's request 2026-11-28; Argon2id needs OpenSSL 3.2, Ubuntu 24.04 has 3.0). FIPS 140-3 readiness was deliberately dropped |
 | BLE link | LE Secure Connections, Just Works, 16-byte key; gateway bluetoothd `SecureConnections = on`, not `only`, because SC-only mode admits only authenticated pairing (owner's decision 2026-11-29, option A; the gateway cannot refuse legacy pairing, PROTOCOL §15), no bond kept (gateway bondable while unprovisioned because Linux refuses bonding requests otherwise; it deletes every bond at disconnection and startup: Q4, settled by the Pi test 2026-11-29), configurator uses private addresses (PROTOCOL §2.5). Never a static or label-derived passkey |
 | Records | AES-256-GCM, OpenSSL-generated IVs, plaintext padded to 256-byte blocks (PROTOCOL §5) |
@@ -65,7 +65,7 @@ any change to bytes on the wire bumps the version.
 | 1 | Protocol spec, demo PKI, test vectors | done |
 | 2 | C++23 core (`keymaker_core`), simulated BLE link, safety tooling, CI | done (GitHub CI green on amd64 + arm64, 2026-11-28) |
 | 3 | Gateway agent: BlueZ and NetworkManager over GDBus/libnm, attempt-counter file, BLE link security per PROTOCOL §2.5, status interface for the gateway application (ARCHITECTURE §3), `docs/GATEWAY.md`, Python BLE test client on two Pi 5s, `teton-gateway` + `keymaker` `.deb` + SBOMs | done (two-Pi hardware test 2026-11-29, `docs/GATEWAY.md` §14.1); follow-ups: reset-twice-then-reboot recheck, Arch full check |
-| 4 | CLI configurator (provisioning engine, message catalogue, no-argument wizard, JSON mode; ARCHITECTURE §2), `factory personalize`, BlueZ pairing agent, private addresses; Matter-inspired: setup window and commit on `finish` with rollback, `get_result` (owner's decisions 2026-11-29) | **in progress** (owner started it 2026-11-29) |
+| 4 | CLI configurator (provisioning engine, message catalogue, no-argument wizard, JSON mode; ARCHITECTURE §2), `factory personalize`, BlueZ pairing agent, private addresses; Matter-inspired: setup window and commit on `finish` with rollback, `get_result` (owner's decisions 2026-11-29) | **in progress** (owner started it 2026-11-29): all parts built and tested on the simulated link (`docs/CONFIGURATOR.md`); awaiting the owner's check and the two-Pi run (CONFIGURATOR.md §8) |
 | 5 | CLI site profiles, CSV export, `verify-receipts`, `--loop` | not started |
 | 6 | Packaging + release workflow (amd64 + arm64, SBOM); desktop launcher, systemd units, D-Bus policy | not started |
 | 7 | Security / failure tests, evidence (including a `btmon` trace of link encryption, and no secrets in JSON mode / D-Bus / state file / journal) | not started |
@@ -93,7 +93,7 @@ python3 tests/vectors/generate.py --check
 cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset asan-ubsan
 cmake --preset tsan       && cmake --build --preset tsan       && ctest --preset tsan
 cmake --preset release    && cmake --build --preset release    && ctest --preset release
-scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway
+scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway build/release/cli/keymaker
 cmake --preset tidy -DBUILD_TESTING=OFF && cmake --build --preset tidy
 cmake --preset fuzz && cmake --build --preset fuzz && fuzz/smoke.sh 30
 git ls-files -co --exclude-standard "*.cpp" "*.hpp" | xargs clang-format-19 --dry-run --Werror   # CI pins clang-format 19; on Arch: uvx --from clang-format==19.1.7 clang-format
@@ -125,5 +125,6 @@ grep -c -e Wing4-Clinical -e 4821390756 build/release/tests/air-capture-*.txt   
 * `docs/CODE_FLOW.md`: Mermaid diagrams of the code paths
 * `docs/PROVISIONING.md`: the operational flow, how credentials stay encrypted, scaling
 * `docs/GATEWAY.md`: the gateway agent design (Stage 3): BlueZ, NetworkManager, link security, files, privileges, packaging
+* `docs/CONFIGURATOR.md`: the `keymaker` configurator (Stage 4): engine, message catalogue, JSON mode, BlueZ radio, factory personalize
 * `docs/ARCHITECTURE.md`: front ends (CLI wizard, JSON mode, later GUI) and integration with the gateway application
 * `tests/vectors/README.md`: the Python reference and vector workflow

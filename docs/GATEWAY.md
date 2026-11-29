@@ -110,7 +110,7 @@ is running, which is not a protocol state.
   nobody confirmed. A success without `finish` is **pending**: the connection
   stays up, the gateway stays unprovisioned and advertising (the window is
   kept open at least that long), and after the 5-minute fail-safe it **rolls
-  back** (deletes the connection; journal `rolled_back`). The pending
+  back** (deletes the connection and clears `LastResult`, so the status never shows a success for a network the gateway no longer has; journal `rolled_back`). The pending
   connection's UUID is persisted (`pending_uuid`), so a reboot during the
   fail-safe deletes it at start. A configurator that reconnects sends
   `get_result` (PROTOCOL §7.6), which re-signs the last result for the new
@@ -500,7 +500,7 @@ same tree with CPack's DEB generator (one component each):
 | Package | Device | Architecture | Contents |
 |---|---|---|---|
 | `teton-gateway` | the Teton gateway | amd64, arm64 | the agent and everything below, plus the common demo identity |
-| `keymaker` | the provisioning device | `all` | `keymaker-provision` (the Stage 3 Python test configurator), its own BlueZ pairing agent (`bluez_agent.py`: `NoInputNoOutput`, the default agent while a session runs, so the desktop's agent never asks for a click; PROTOCOL §2.5), the Python reference it imports, the demo CA; depends on `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`. The C++ CLI configurator replaces its contents in Stage 4 |
+| `keymaker` | the provisioning device | `amd64`, `arm64` (per distribution) | `keymaker`, the C++ configurator (wizard, JSON mode, `factory personalize`; `docs/CONFIGURATOR.md`), and `keymaker-provision`, the Python hardware-test client with its own BlueZ agent, the Python reference it imports, the demo CA; depends on `bluez`, the shared libraries found by `dpkg-shlibdeps`, `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`. Architecture `all` until Stage 4, when it gained a compiled program |
 
 **Demo identity (`teton-gateway`).** The package carries one identity that is
 the same on every gateway: device ID `3F9A2C`, the public vector certificate

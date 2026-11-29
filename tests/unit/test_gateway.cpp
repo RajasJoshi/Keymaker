@@ -242,6 +242,8 @@ TEST(Gateway, LinkLostBeforeFinishKeepsTheConnectionThenRollsBack) {
     EXPECT_EQ(all_of<DeleteWifi>(a).at(0).connection_uuid, "uuid-1");
     EXPECT_EQ(b.store.state.pending_uuid, std::nullopt);
     EXPECT_EQ(b.store.state.state, LifecycleState::Unprovisioned);
+    EXPECT_EQ(b.agent.status().last_result, std::nullopt) << "no success shown for a rolled-back network";
+    EXPECT_EQ(all_of<Publish>(a).back().status.last_result, std::nullopt);
 }
 
 TEST(Gateway, ReconnectGetResultAndFinishCommitsThePendingConnection) {
@@ -302,10 +304,12 @@ TEST(Gateway, GetResultWithoutAResultAnswersNoResultAndKeepsTheSession) {
 TEST(Gateway, RebootDuringTheFailSafeRollsBack) {
     Bench b;
     b.store.state.pending_uuid = "uuid-9";
+    b.store.state.last_result = ResultBody{};
     const Actions a = b.start();
     ASSERT_EQ(all_of<DeleteWifi>(a).size(), 1U);
     EXPECT_EQ(all_of<DeleteWifi>(a).at(0).connection_uuid, "uuid-9");
     EXPECT_EQ(b.store.state.pending_uuid, std::nullopt);
+    EXPECT_EQ(b.store.state.last_result, std::nullopt);
 }
 
 TEST(Gateway, ANewSetWifiReplacesThePendingConnection) {

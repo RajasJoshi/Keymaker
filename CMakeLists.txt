@@ -31,6 +31,7 @@ find_package(nlohmann_json 3.11 REQUIRED)
 add_subdirectory(core)
 add_subdirectory(link)
 add_subdirectory(gateway)
+add_subdirectory(cli)
 
 if(BUILD_TESTING AND NOT KEYMAKER_FUZZ)
   enable_testing()

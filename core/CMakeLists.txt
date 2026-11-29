@@ -7,6 +7,7 @@ add_library(keymaker_core
   src/aead.cpp
   src/crypto.cpp
   src/device.cpp
+  src/factory.cpp
   src/json.cpp
   src/label.cpp
   src/msg.cpp

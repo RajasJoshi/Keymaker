@@ -67,6 +67,10 @@ flowchart TB
 
 ### 2.1 Provisioning engine (Stage 4)
 
+Implemented in `cli/` (Stage 4); how it is built, the final event and answer
+names, exit codes and tests: `docs/CONFIGURATOR.md`.
+
+
 A library inside the `keymaker` package that runs one complete job against one
 gateway: scan, connect, pair, handshake, network choice, `set_wifi`, signed
 result, finish. It wraps `ConfiguratorSession` and a `CentralLink`, owns the

@@ -434,10 +434,13 @@ flowchart TB
         SP2 --> PY["tests/vectors/generate.py<br/>+ Python cryptography"]
         PY --> VEC["handshake_v1.json<br/>56 pinned values"]
     end
-    subgraph gtest["ctest (GoogleTest, 80 tests + 2 on D-Bus)"]
+    subgraph gtest["ctest (GoogleTest, 102 tests + 2 on D-Bus, 2 Python end-to-end)"]
         TV["test_vectors.cpp<br/>11 tests: byte-for-byte vs reference"]
         TS["test_session.cpp<br/>35 tests: normal flow + attacks"]
-        TG["test_gateway.cpp + test_gateway_files.cpp<br/>23 tests: agent core and its files"]
+        TG["test_gateway.cpp + test_gateway_files.cpp<br/>32 tests: agent core and its files"]
+        TEN["test_engine.cpp<br/>9 tests: keymaker engine vs the real agent"]
+        TF["test_factory.cpp<br/>4 tests: personalize, load, handshake"]
+        TCLI["Cli.EndToEnd<br/>keymaker binary: JSON mode, factory, no secrets"]
         TD["test_status_service.cpp<br/>2 tests under dbus-run-session"]
         TPY["Gateway.PythonConfiguratorOverSim<br/>tests/hw/provision.py vs the real agent<br/>(tests/sim/sim_gateway.cpp)"]
         TP["test_spake2plus.cpp<br/>6 tests: RFC 9383 vector, hostile shares"]
@@ -578,3 +581,53 @@ sequenceDiagram
 
 Timers: the agent reports `next_deadline_ms()`; the daemon keeps exactly one
 GLib timeout armed for it and calls `on_timer()`.
+
+
+## 17. Configurator: one job (stage 4)
+
+`cli::Engine::run` (`cli/src/engine.cpp`) drives one gateway through
+`ConfiguratorSession`; the front end (wizard or JSON mode) only shows events
+and answers questions. Full design: `docs/CONFIGURATOR.md`.
+
+```mermaid
+flowchart TD
+    S([run job]) --> F{"Radio::find<br/>Teton-ID advertising?"}
+    F -- no --> NF[/"failed: not_found<br/>(setup window hint)"/]
+    F -- yes --> O["open_session: connect, pair,<br/>INFO busy?, SPAKE2+ + certificate"]
+    O -- error --> E[/"failed: auth_failed / locked_out /<br/>wrong_device / not_genuine / busy / link_lost"/]
+    O -- authenticated --> P["pick_network: scan,<br/>job SSID or Ui::choose_network"]
+    P --> J["join: Ui::password, set_wifi,<br/>signed result"]
+    J -- failure --> R{"Ui::retry?"}
+    R -- yes --> J
+    R -- no --> WF[/"failed: wrong_password, ..."/]
+    J -- signed ok --> FI["finish, wait for bye"]
+    FI -- bye --> OK[/"succeeded, confirmed<br/>receipt saved"/]
+    FI -- no bye --> RC{"find again:<br/>still advertising?"}
+    RC -- no --> PC[/"succeeded, NOT confirmed<br/>(bye lost after commit)"/]
+    RC -- yes --> G["handshake again,<br/>get_result, finish"]
+    G -- bye --> OK
+    G -- no_result --> RB[/"failed: rolled_back"/]
+```
+
+```mermaid
+sequenceDiagram
+    participant T as technician / script
+    participant K as keymaker (Ui)
+    participant E as Engine
+    participant R as BluezRadio
+    participant G as Teton gateway
+    T->>K: label (typed, scanned, or JSON on stdin)
+    K->>E: run(job)
+    E->>R: find, connect, Pair (our agent: this device only)
+    R->>G: BLE
+    E->>G: M1 ... M4 (ConfiguratorSession)
+    G-->>E: auth_ok
+    E->>K: Authenticated, choose_network?, password?
+    K-->>E: SSID, Secret
+    E->>G: set_wifi (sealed)
+    G-->>E: signed result
+    E->>G: finish
+    G-->>E: bye (gateway commits)
+    E->>K: Outcome (receipt, confirmed)
+    K->>T: "online" + receipt file / {"event":"succeeded"}
+```

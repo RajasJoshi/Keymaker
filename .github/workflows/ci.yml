@@ -1,6 +1,6 @@
 # CI: the full safety gate on Ubuntu 24.04, amd64 and arm64, and the .deb
-# packages + SBOMs for Ubuntu 24.04 and Debian 13 (Stage 3): teton-gateway for
-# the gateway, keymaker (architecture all) for the provisioning device. Runs
+# packages + SBOMs for Ubuntu 24.04 and Debian 13: teton-gateway for the
+# gateway, keymaker (the CLI, Stage 4) for the provisioning device. Runs
 # on pushes to main, dev and stage* branches, on stage-*/v* tags, on pull
 # requests, and by hand (workflow_dispatch; GitHub shows that button only once
 # this file is on the default branch). Signing and release: Stage 6.
@@ -71,7 +71,7 @@ jobs:
       - run: ctest --preset ${{ matrix.preset }}
       - name: Verify binary hardening
         if: matrix.preset == 'release'
-        run: scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway
+        run: scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway build/release/cli/keymaker
       - name: Wi-Fi password and setup code must not appear on the simulated air
         run: |
           ls build/${{ matrix.preset }}/tests/air-capture-*.txt
@@ -144,7 +144,7 @@ jobs:
         run: cd build/release && cpack -G DEB
       - name: Inspect packages
         run: |
-          ls build/release/teton-gateway_*.deb build/release/keymaker_*_all.deb
+          ls build/release/teton-gateway_*.deb build/release/keymaker_*.deb
           for deb in build/release/*.deb; do dpkg-deb --info "$deb"; dpkg-deb --contents "$deb"; done
       - name: SBOM (SPDX)
         run: |

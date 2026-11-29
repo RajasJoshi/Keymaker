@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include <utility>
 
@@ -276,6 +277,15 @@ SimCentralConn::SimCentralConn(Fd fd, std::size_t mtu, std::string name)
 
 keymaker::Status SimCentralConn::write(ByteView chunk) {
     return write_frame(fd_.get(), kWrite, chunk);
+}
+
+keymaker::Status SimCentralConn::set_receive_timeout(std::chrono::milliseconds timeout) {
+    const auto ms = timeout.count();
+    timeval tv{.tv_sec = static_cast<time_t>(ms / 1000), .tv_usec = static_cast<suseconds_t>((ms % 1000) * 1000)};
+    if (::setsockopt(fd_.get(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) != 0) {
+        return fail(ErrorKind::Io, "setsockopt SO_RCVTIMEO failed");
+    }
+    return {};
 }
 
 Result<std::optional<Bytes>> SimCentralConn::next_notification() {

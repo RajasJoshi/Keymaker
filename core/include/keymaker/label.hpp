@@ -18,6 +18,8 @@ class SetupCode {
   public:
     /// Accepts 1234567890, 12345-67890, 12345 67890 (dashes and spaces anywhere).
     static Result<SetupCode> parse(std::string_view text);
+    /// A fresh code, every digit uniform from the OS CSPRNG (PROTOCOL §6): the factory's.
+    static SetupCode random();
 
     [[nodiscard]] std::string_view digits() const noexcept { return digits_.view(); }
     /// "12345-67890", for labels and screens.

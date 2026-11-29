@@ -7,9 +7,10 @@
 #                  and the common DEMO identity. One package per distribution
 #                  and architecture: a build on Debian 13 does not run on
 #                  Ubuntu 24.04 (newer glibc), so CI builds each in its own container.
-#   keymaker       the provisioning device: for now the Python test
-#                  configurator (Stage 3); the C++ CLI replaces it in Stage 4.
-#                  Architecture "all".
+#   keymaker       the provisioning device: the `keymaker` CLI (wizard, JSON
+#                  mode, factory personalize; Stage 4) and the Python test
+#                  configurator `keymaker-provision` kept for hardware tests.
+#                  Built per distribution and architecture, like teton-gateway.
 
 set(KEYMAKER_PACKAGE_SUFFIX "" CACHE STRING "Distribution tag in the package version, e.g. debian13 or ubuntu24.04")
 
@@ -93,12 +94,14 @@ set(CPACK_DEBIAN_GATEWAY_DESCRIPTION
     " outside a lab.")
 
 set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_NAME keymaker)
-set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_ARCHITECTURE all)
-set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_DEPENDS "python3, python3-cryptography, python3-bleak, python3-dbus-fast")
+set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_SHLIBDEPS ON)
+# bluez: the CLI talks to bluetoothd; the python3 packages are for keymaker-provision.
+set(CPACK_DEBIAN_CONFIGURATOR_PACKAGE_DEPENDS "bluez, python3, python3-cryptography, python3-bleak, python3-dbus-fast")
 set(CPACK_DEBIAN_CONFIGURATOR_DESCRIPTION
     "Keymaker provisioning device: Wi-Fi setup for Teton gateways over BLE (DEMO)\n"
-    " keymaker-provision sends Wi-Fi credentials to a Teton gateway over Bluetooth\n"
-    " Low Energy with the Keymaker protocol (SPAKE2+ with the setup code from the\n"
-    " label, device certificate check, AES-256-GCM records). Stage 3 test client;\n"
-    " the command-line configurator replaces it in Stage 4.")
+    " keymaker sends Wi-Fi credentials to a Teton gateway over Bluetooth Low Energy\n"
+    " with the Keymaker protocol (SPAKE2+ with the setup code from the label,\n"
+    " device certificate check, AES-256-GCM records): a guided wizard, a JSON mode\n"
+    " for scripts, and `keymaker factory personalize` for new gateway identities.\n"
+    " Also ships keymaker-provision, the Python hardware-test client.")
 include(CPack)

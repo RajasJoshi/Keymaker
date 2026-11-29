@@ -38,7 +38,9 @@ Code snippets are copied from the source and shortened where marked `…`.
 ```
 core/   keymaker_core   protocol + security logic. No radio, no files, no sockets, no clock.
 link/   keymaker_link   moves bytes: transport interface + simulated BLE over localhost TCP
-tests/  GoogleTest suite (55 tests) + independent Python reference (tests/vectors/)
+gateway/ keymaker_gateway + keymaker-gateway: the gateway agent (Stage 3, section 20)
+cli/    keymaker_cli + keymaker: the configurator (Stage 4, section 21)
+tests/  GoogleTest suite (102 tests) + independent Python reference (tests/vectors/)
 fuzz/   8 libFuzzer targets + seed generator + smoke runner
 cmake/  warnings, hardening, sanitizers, clang-tidy wiring
 ```
@@ -1769,3 +1771,39 @@ bond behind, because BlueZ refuses `RemoveDevice` once the adapter is off. So
 `set_powered(false)` now stops advertising at once and, 1.5 s later
 (`kPowerOffDelayMs`), unregisters the GATT application, removes every device
 and only then powers off; a reset during the delay cancels it.
+
+## 21. The configurator (Stage 4)
+
+Full design: `docs/CONFIGURATOR.md`. The parts, in the order a job uses them:
+
+* **`Radio` / `Connection`** (`cli/include/keymaker/cli/radio.hpp`): find a
+  gateway by ID, connect and pair, move chunks, read INFO. `SimRadio` wraps
+  the simulated link; a "scan" there is a connection that writes nothing, so
+  the simulated gateways treat such connections as probes. `BluezRadio`
+  (`cli/bluez/bluez_radio.cpp`) is the real one: a private D-Bus connection
+  and `GMainContext`, every call asynchronous (bluetoothd calls our agent
+  during `Pair`), and an agent that accepts Just Works only for the gateway
+  being provisioned.
+* **`Engine`** (`cli/src/engine.cpp`): `run()` is five steps, each a small
+  function: `find`, `open_session` (connect, INFO `busy` check, handshake
+  through `ConfiguratorSession`), `pick_network`, `join` (password,
+  `set_wifi`, signed result, retry loop), and `Session::finish` (wait for
+  `bye`). Without `bye`, `confirm_after_lost_link` reconnects: a gateway
+  still advertising gets `get_result` and `finish`; one that is gone most
+  likely committed (success, not confirmed). Core errors become catalogue
+  codes in `from_error` / `from_device_error`; the engine adds no protocol
+  logic of its own.
+* **Catalogue** (`cli/src/catalogue.cpp`): one table of code → text, plus
+  receipts written with `O_EXCL` so none is ever overwritten.
+* **`main.cpp`**: `WizardUi` (prompts, no echo for the label and passwords)
+  and `JsonUi` (JSON Lines; answer lines are wiped after parsing, and
+  `take_secret` moves a password out of the parsed JSON and wipes the JSON's
+  copy). Neither has an argument that could carry a secret.
+* **Factory** (`core/src/factory.cpp`): `SetupCode::random()` draws digits
+  by rejection sampling (bytes below 250, mod 10, so every digit is
+  uniform). `personalize()` generates the key, issues the certificate (the
+  subject is built as its own `X509_NAME` because OpenSSL 4 returns the
+  certificate's name as `const`), derives the record with scrypt, and writes
+  the key PEM through OpenSSL's secure heap (`BIO_s_secmem`), which is
+  cleared on free. `CaSigner::from_pem` refuses a non-CA certificate and a
+  key that does not match it.

@@ -37,6 +37,8 @@ flowchart TD
 
 ### 1.1 Factory personalization (Stage 4: `keymaker factory personalize`)
 
+Usage and output files: `docs/CONFIGURATOR.md` §6.
+
 For each gateway:
 
 * a device ID, six uppercase hex characters, for example `3F9A2C`;
