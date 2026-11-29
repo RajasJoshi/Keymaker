@@ -167,8 +167,9 @@ gateway.
 
 | Rule (PROTOCOL §2.5) | How the gateway enforces it | How it is checked |
 |---|---|---|
+| No MIDI plugin | the drop-in starts `bluetoothd --noplugin=midi`. Otherwise bluetoothd connects as a MIDI client to a configurator that offers a BLE MIDI service (desktop PipeWire does); the read needs encryption, so the gateway sends a security request that collides with the configurator's pairing, and the link drops (Stage 3 hardware test) | pairing succeeds with PipeWire running on the configurator |
 | LE only | `[General] ControllerMode = le`: no classic Bluetooth, so an LE pairing derives no BR/EDR link key and bluetoothd makes no classic connection attempts (both seen in the Stage 3 hardware test before this setting) | `btmon`: no `New Link Key` or `Create Connection` during a session |
-| LE Secure Connections only | `[General] SecureConnections = only` | Stage 7 `btmon` trace; a pairing attempt with Secure Connections disabled on the test Pi must fail |
+| LE Secure Connections, Just Works | `[General] SecureConnections = on`. Not `only`: Secure Connections Only mode admits only authenticated pairing, and the kernel disconnects a Just Works link right after encryption starts (`Authentication Failure`). The Stage 3 hardware test hit this only after a reboot: bluetoothd sets the mode on a fresh adapter and does not move between `on` and `only` on a restart. The gateway therefore cannot refuse legacy pairing (PROTOCOL §15) | Stage 7 `btmon` trace shows `SC` in both pairing PDUs; provisioning still works after a reboot of the gateway |
 | Just Works, gateway `NoInputNoOutput` | The agent registers an `org.bluez.Agent1` with capability `NoInputNoOutput` as the default agent. Its `RequestAuthorization` accepts a pairing only while no session is running (it also refuses a second configurator, §4.3) | test client pairs with no prompt on either Pi |
 | 16-byte encryption key | `[GATT] KeySize = 16`: attribute access on a shorter key is refused | Stage 7 `btmon` trace shows the key size |
 | No bond kept | `Adapter1.Pairable = true` with `PairableTimeout = 0` while unprovisioned (the Stage 3 hardware test showed Linux refuses pairing from a central that asks to bond when the gateway is not bondable, and BlueZ asks to bond by default; §14 Q4). The agent's `RequestAuthorization` admits only the current session's configurator. `Adapter1.RemoveDevice()` after every disconnection deletes the device and its keys, and at startup the agent removes any paired or bonded device a crash left behind (`removed_leftover_bond` in the journal). `[General] JustWorksRepairing = never` | Pi test: pairing succeeds with a default (bondable) configurator; after the session `bluetoothctl devices Paired` on the gateway lists nothing |
@@ -421,13 +422,14 @@ the simulated link, so a problem in the client shows up before the Pis.
 
 On **Pi B** (provisioning device):
 
-> **Desktop images: stop PipeWire's Bluetooth MIDI first.** On Raspberry Pi
-> OS with the desktop, PipeWire offers a BLE MIDI service and connects to
-> the MIDI service of every device it meets. In the Stage 3 hardware test
-> that kept Pi B's BlueZ busy, and the client's INFO read was never sent.
-> For a test session, `systemctl --user stop pipewire.socket pipewire
-> wireplumber` on Pi B (audio stops until the next login). The Stage 4
-> configurator must cope with this on technicians' desktops.
+> **BLE MIDI on desktop images.** Desktop PipeWire offers a BLE MIDI
+> service, and bluetoothd's MIDI plugin connects to every MIDI service it
+> meets. On the gateway that plugin's encrypted read collided with the
+> configurator's pairing (Stage 3 hardware test: first the INFO read was never
+> sent, later the link dropped mid-pairing). The gateway's bluetoothd now runs
+> with `--noplugin=midi` (§4.2), so stopping PipeWire on Pi B should no longer
+> be needed; if pairing still fails, `systemctl --user stop pipewire.socket
+> pipewire wireplumber` on Pi B rules it out.
 
 ```bash
 sudo apt install ./keymaker_0.2.0~debian13_all.deb              # pulls in python3-bleak, python3-dbus-fast, python3-cryptography
@@ -535,7 +537,7 @@ one label provision every gateway.
 | # | Question | Decision |
 |---|---|---|
 | Q1 | Replace "second connection receives `error/busy`" with §4.3 (no advertising during a session, pairing refused, ATT error and INFO `busy`)? This changes PROTOCOL §2.3 | Yes: the current wording cannot be implemented on BlueZ without disturbing the active session |
-| Q2 | Ship the `bluetooth.service` drop-in that makes `bluetoothd` use Keymaker's config (Secure Connections only, key size 16) for the whole gateway? | Yes: it is a dedicated gateway, and the alternative is editing a file owned by the `bluez` package |
+| Q2 | Ship the `bluetooth.service` drop-in that makes `bluetoothd` use Keymaker's config (Secure Connections on, key size 16) for the whole gateway? | Yes: it is a dedicated gateway, and the alternative is editing a file owned by the `bluez` package |
 | Q3 | Keep the country code? It needs `CAP_NET_ADMIN` and netlink code (libnl or raw generic netlink), and re-applying at boot | Keep it, with raw generic netlink (no new library), only `NL80211_CMD_REQ_SET_REG` |
 | Q4 | If the kernel refuses pairing from a central that asks to bond while the gateway is not bondable: allow bonding during a session and remove the pairing at every disconnection? | Yes, as the fallback. **Settled by the Pi test (2026-11-29):** the kernel refuses (`AuthenticationFailed` on the configurator), so the gateway is bondable while unprovisioned, removes every bond at disconnection and at startup, and the test client removes the gateway after each session (PROTOCOL §2.5) |
 | Q5 | Should `Reset()` keep the attempt counter? | Keep it: otherwise reset plus five guesses, repeated, bypasses the lockout for anyone who can call `Reset()` |

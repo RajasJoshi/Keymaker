@@ -1714,7 +1714,7 @@ sandbox listed in GATEWAY.md §9. polkit allows that user four NetworkManager
 actions and starting one unit; the D-Bus policy lets it own its name and lets
 the `keymaker` / `keymaker-admin` groups read the status and reset. A
 `bluetooth.service` drop-in starts bluetoothd with Keymaker's own config
-(Secure Connections only, 16-byte keys) instead of editing the bluez
+(Secure Connections on, LE only, no MIDI plugin, 16-byte keys) instead of editing the bluez
 package's file. `ConditionPathExists` keeps the service from starting (and
 restart-looping) before an identity is installed. CPack builds two packages
 from one tree, as two install components: `teton-gateway` (all of the above,

@@ -97,7 +97,7 @@ other end, so all authentication is in the application protocol (section 2).
 3. The CLI derives `(w0, w1)` from the code (scrypt with 128 MiB of memory:
    about 0.3 s measured on a laptop). The gateway never runs this step.
 4. It scans for exactly `Teton-3F9A2C` with the Keymaker service UUID,
-   connects, pairs (LE Secure Connections only, Just Works), requests ATT MTU
+   connects, pairs (LE Secure Connections, Just Works), requests ATT MTU
    517 and subscribes to TX notifications. The laptop uses a rotating private
    Bluetooth address, so technicians cannot be tracked between sites.
 
@@ -186,7 +186,7 @@ There are two independent layers, so an attacker has to break both:
 
 | Layer | What it is | What it protects against |
 |---|---|---|
-| Bluetooth link | LE Secure Connections only, Just Works, 16-byte key, no bonds (PROTOCOL §2.5) | Passive listeners: after pairing, every packet is AES-CCM encrypted, including the handshake and the certificate |
+| Bluetooth link | LE Secure Connections, Just Works, 16-byte key, no bonds (PROTOCOL §2.5) | Passive listeners: after pairing, every packet is AES-CCM encrypted, including the handshake and the certificate |
 | Keymaker | SPAKE2+ with the device certificate, then AES-256-GCM records (PROTOCOL §4–§5) | Passive listeners **and** a man in the middle, fake gateways, replay, tampering. End to end: the credentials are encrypted before they reach the radio and decrypted only inside the gateway's agent |
 
 Just Works cannot detect a man in the middle, so the Bluetooth layer alone

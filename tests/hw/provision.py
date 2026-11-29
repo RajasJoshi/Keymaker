@@ -375,7 +375,7 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
                 except asyncio.TimeoutError:
                     raise Fail("pairing timed out after 30 s (refused by the gateway?)") from None
                 except Exception as e:  # noqa: BLE001 - BleakDBusError and friends: report, do not trace back
-                    raise Fail(f"pairing failed: {e}") from None
+                    raise Fail(f"pairing failed: {type(e).__name__}: {e}") from None
                 step("paired (LE Secure Connections, Just Works)")
             try:
                 info = json.loads(await asyncio.wait_for(client.read_gatt_char(INFO), timeout=10))

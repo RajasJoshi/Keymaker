@@ -19,7 +19,13 @@ record is derived with scrypt instead of PBKDF2, §4.1, so that a stolen record
 is far more expensive to turn back into the code. Both change the record, the
 shares and every value derived from them, but no message format. The Stage 3 hardware test also capped a chunk at 512
 bytes, §2.4: at an ATT MTU above 516 a chunk used to be longer, which BlueZ
-silently truncates. Chunks at an MTU up to 516 are unchanged.)
+silently truncates. Chunks at an MTU up to 516 are unchanged. It also showed
+that "Secure Connections only" and Just Works contradict each other: Secure
+Connections Only mode admits only authenticated (MITM) pairing, so Linux drops
+every Just Works link once the mode is really in effect. The gateway now runs
+Secure Connections in "on" mode; configurators must still use LE Secure
+Connections, §2.5, and the threat table records what the gateway cannot
+enforce, §15.)
 
 This document is the single source of truth. The C++23 core library
 (`core/`, `keymaker_core`), shared by the gateway agent and the command-line
@@ -41,7 +47,7 @@ standard Base64 (RFC 4648 §4) **with** padding.
 
 Properties:
 
-* The BLE link is encrypted (LE Secure Connections only, §2.5), but nothing is
+* The BLE link is encrypted (LE Secure Connections, Just Works, §2.5), but nothing is
   trusted because of it: Just Works pairing proves nothing about who is at the
   other end. Authentication and end-to-end encryption come from this protocol,
   which stays secure even if the link layer is broken. No bonds are kept.
@@ -118,7 +124,7 @@ payload length            <= min(ATT_MTU - 3 - 1, 511)
 
 | Rule | Value | Why |
 |---|---|---|
-| Pairing | **LE Secure Connections only** on both sides (Secure Connections Only mode; BlueZ `SecureConnections = only`). LE Legacy Pairing is refused | A recorded legacy pairing can be brute-forced offline; allowing it at all opens downgrade attacks |
+| Pairing | **LE Secure Connections**, Just Works. Configurators **must** pair with LE Secure Connections and never fall back to LE Legacy Pairing. The gateway runs BlueZ `SecureConnections = on`, not `only`: Secure Connections Only mode (security mode 1 level 4) admits only *authenticated* pairing, which a headless gateway cannot offer without a static or label-derived secret, and Linux disconnects every Just Works link in that mode (Stage 3 hardware test). So the gateway cannot refuse a legacy pairing itself; §15 records what that costs | A recorded legacy pairing can be brute-forced offline. The configurator never offers it; this protocol protects everything regardless (§15) |
 | Association model | **Just Works**. Gateway IO capability `NoInputNoOutput`; the configurator registers its own BlueZ agent with `NoInputNoOutput`, so no pairing dialog appears | The gateway has no display or keypad |
 | Encryption key size | **16 bytes**; a shorter negotiated key is refused | Prevents key-size downgrade |
 | Bonding | **No bond is kept.** A configurator's BlueZ asks to bond by default, and Linux refuses such a pairing outright when the peripheral is not bondable, so the gateway is bondable while unprovisioned. It accepts pairing only from the configurator of the current session, and deletes that device and its keys when it disconnects; at startup it also deletes any bond left by a crash. The configurator removes the gateway after the session. Every session pairs afresh, and re-pairing is never silently accepted (BlueZ `JustWorksRepairing = never`) | Nothing reusable is left behind on either side |
@@ -484,7 +490,7 @@ File extension: `.tetonprofile` (contains the envelope text).
 | Max message | 8192 bytes |
 | Record IV | 12 bytes, random from OpenSSL |
 | Record padding block | 256 bytes |
-| BLE link | LE Secure Connections only, Just Works, 16-byte key, no bonding |
+| BLE link | LE Secure Connections (gateway `SecureConnections = on`), Just Works, 16-byte key, no bonding |
 | Max records per direction per session | 1000 |
 | Min site-profile passphrase | 12 characters |
 | Attempts (answered M1s) before lock | 5 |
@@ -540,7 +546,8 @@ designed for FIPS 140-3 environments.
 
 | Threat | BLE link layer (§2.5) | This protocol (§4–§7) | Result |
 |---|---|---|---|
-| Passive eavesdropping | Protected, because legacy pairing is refused | Protected independently: SPAKE2+ keys, AES-256-GCM records, forward secrecy | Covered twice. A recording reveals nothing about the code or the credentials, even if the code leaks later |
+| Passive eavesdropping | Protected when the configurator uses LE Secure Connections, as it must | Protected independently: SPAKE2+ keys, AES-256-GCM records, forward secrecy | Covered twice. A recording reveals nothing about the code or the credentials, even if the code leaks later |
+| A central that pairs with LE Legacy Pairing | Not refused by the gateway (Secure Connections Only mode would also refuse Just Works, §2.5): such a link can be decrypted from a recording | Unaffected: the link only ever carries SPAKE2+ messages and AES-256-GCM records | Accepted: the link layer is defence in depth. Our configurator never uses legacy pairing; a legacy link loses only that extra layer, never the credentials |
 | Offline guessing of the setup code from a recording | — | Impossible: nothing on the air lets a guess be tested | Covered |
 | Online guessing of the setup code | — | One guess per connection; persistent lockout (§6) | About 8 760 guesses a year at the lock cap, out of 10^10 |
 | Man in the middle | Not protected (Just Works) | Protected: certificate, signature over TH2, SPAKE2+ confirmations, transcript-bound keys, authenticated counters | Covered. A MITM can relay and cut the connection, nothing else |
