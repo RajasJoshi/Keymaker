@@ -415,10 +415,11 @@ void remove_leftover_bonds(GDBusConnection* bus, const std::string& adapter_path
     g_variant_iter_free(objects);
     for (const std::string& dev : leftovers) {
         GError* rm_raw = nullptr;
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): GVariant's C API
+        GVariant* params = g_variant_new("(o)", dev.c_str());
         const VariantPtr done(g_dbus_connection_call_sync(bus, kBluez, adapter_path.c_str(), "org.bluez.Adapter1",
-                                                          "RemoveDevice", g_variant_new("(o)", dev.c_str()), nullptr,
-                                                          G_DBUS_CALL_FLAGS_NONE, kCallTimeoutMs, nullptr, // NOLINT
-                                                          &rm_raw));
+                                                          "RemoveDevice", params, nullptr, G_DBUS_CALL_FLAGS_NONE,
+                                                          kCallTimeoutMs, nullptr, &rm_raw));
         const ErrorPtr rm_err(rm_raw);
         log(rm_err ? "bluez_error" : "removed_leftover_bond", rm_err ? "RemoveDevice: " + message(rm_err.get()) : dev);
     }
