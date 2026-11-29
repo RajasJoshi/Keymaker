@@ -11,7 +11,7 @@ work=build/fuzz/corpus
 rm -rf "$work"
 python3 fuzz/make_seeds.py "$work"
 status=0
-for t in fuzz_chunk fuzz_text fuzz_messages fuzz_cert fuzz_profile fuzz_device_raw fuzz_device_session fuzz_configurator; do
+for t in fuzz_chunk fuzz_text fuzz_messages fuzz_cert fuzz_profile fuzz_device_raw fuzz_device_session fuzz_configurator fuzz_receipt; do
   mkdir -p "$work/artifacts/$t"
   printf '%-22s ' "$t"
   if "$bin/$t" "$work/$t" -max_total_time="$secs" -max_len=8192 -timeout=10 -rss_limit_mb=2048 \

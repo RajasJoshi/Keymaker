@@ -12,7 +12,15 @@
    sim gateway as the real gateway loads /var/lib/keymaker/identity, then
    provisioned by keymaker --json with the code from the generated label.txt.
 3. The wizard refuses secrets in arguments: there is no --label / --psk.
+4. A batch (CONFIGURATOR §9.2): `--loop --json` provisions the demo gateway
+   and the factory-made one in one run, a summary, and no secret on any output.
+5. Receipt audit (§9.3, §9.4): `verify-receipts` passes, then fails on an
+   edited copy; `export-csv` writes one verified row per receipt and never
+   overwrites a file.
 """
+import base64
+import csv
+import io
 import json
 import os
 import pathlib
@@ -25,6 +33,7 @@ CA_CERT = ROOT / "demo/pki/teton-demo-root-ca.crt"
 CA_KEY = ROOT / "demo/pki/teton-demo-root-ca.key"
 PSK = "Wing4-Clinical!"
 WRONG = "not-the-password"
+DEMO_LABEL = "TETON:1;ID=3F9A2C;CODE=4821390756;"
 
 
 class Failed(Exception):
@@ -74,8 +83,7 @@ def drive(keymaker: str, port: int, label: str, receipts: str, passwords: list[s
 def check_json_mode(keymaker: str, sim: str, tmp: str) -> None:
     gw, port = start_gateway(sim)
     try:
-        label = "TETON:1;ID=3F9A2C;CODE=4821390756;"
-        code, events, raw = drive(keymaker, port, label, tmp, [WRONG, PSK])
+        code, events, raw = drive(keymaker, port, DEMO_LABEL, tmp, [WRONG, PSK])
         kinds = [e["event"] for e in events]
         if code != 0 or kinds[-1] != "succeeded" or not events[-1]["confirmed"]:
             raise Failed(f"JSON mode: exit {code}, events {kinds}")
@@ -99,7 +107,7 @@ def check_json_mode(keymaker: str, sim: str, tmp: str) -> None:
     print("ok   JSON mode: provisioned, wrong password retried, receipt saved, no secrets in events")
 
 
-def check_factory(keymaker: str, sim: str, tmp: str) -> None:
+def check_factory(keymaker: str, sim: str, tmp: str) -> tuple[pathlib.Path, str]:
     out = pathlib.Path(tmp) / "factory"
     counter = pathlib.Path(tmp) / "counter"
     counter.write_text("7C21E0\n")
@@ -129,6 +137,7 @@ def check_factory(keymaker: str, sim: str, tmp: str) -> None:
         if gw.poll() is None:
             gw.kill()
     print("ok   factory personalize: identity loads on the gateway and provisions with its own label")
+    return ident, label
 
 
 def check_no_secret_arguments(keymaker: str) -> None:
@@ -139,6 +148,107 @@ def check_no_secret_arguments(keymaker: str) -> None:
     print("ok   secrets are refused as arguments")
 
 
+def run(cmd: list[str], stdin: str = "") -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120)
+
+
+def no_secrets(where: str, *texts: str) -> None:
+    for secret in (PSK, WRONG, "4821390756", "48213-90756"):
+        for t in texts:
+            if secret in t:
+                raise Failed(f"{where}: a secret ({secret[:3]}...) appeared in the output")
+
+
+def check_loop(keymaker: str, sim: str, tmp: str, ident: pathlib.Path, factory_label: str) -> pathlib.Path:
+    receipts = pathlib.Path(tmp) / "loop-receipts"
+    gw1, port1 = start_gateway(sim)
+    gw2, port2 = start_gateway(sim, "--identity", str(ident))
+    try:
+        p = subprocess.Popen([keymaker, "--json", "--loop", "--ssid", "StMarys-Devices", "--security", "wpa2",
+                              "--sim", str(port1), "--sim", str(port2), "--ca", str(CA_CERT),
+                              "--receipts", str(receipts)],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        labels = [DEMO_LABEL, factory_label]
+        events, raw = [], []
+
+        def answer(obj: dict) -> None:
+            p.stdin.write(json.dumps(obj) + "\n")
+            p.stdin.flush()
+
+        for line in p.stdout:
+            raw.append(line)
+            ev = json.loads(line)
+            events.append(ev)
+            kind = ev["event"]
+            if kind == "need_label":
+                answer({"v": 1, "answer": "label", "label": labels.pop(0)} if labels else {"v": 1, "answer": "stop"})
+            elif kind == "need_password":
+                answer({"v": 1, "answer": "password", "psk": PSK})
+            elif kind in ("need_retry", "choose_network"):
+                raise Failed(f"--loop asked a question it should not: {ev}")
+        p.stdin.close()
+        code = p.wait(timeout=60)
+        stderr = p.stderr.read() if p.stderr else ""
+        kinds = [e["event"] for e in events]
+        done = [e for e in events if e["event"] == "succeeded"]
+        summary = events[-1] if events else {}
+        if (code != 0 or kinds.count("need_password") != 2 or len(done) != 2
+                or summary.get("event") != "summary" or summary.get("online") != 2 or summary.get("failed") != 0):
+            raise Failed(f"--loop: exit {code}, events {kinds}, summary {summary}")
+        if {e["device_id"] for e in done} != {"3F9A2C", "7C21E0"} or "network_seen" not in kinds:
+            raise Failed(f"--loop: provisioned {[e['device_id'] for e in done]}, events {kinds}")
+        no_secrets("--loop", "".join(raw), stderr)
+        for g in (gw1, gw2):
+            if g.wait(timeout=30) != 0:
+                raise Failed("--loop: a gateway did not end provisioned")
+    finally:
+        for g in (gw1, gw2):
+            if g.poll() is None:
+                g.kill()
+    print("ok   --loop: two gateways in one run, summary, no secrets")
+    return receipts
+
+
+def check_receipts(keymaker: str, tmp: str, receipts: pathlib.Path) -> None:
+    common = ["--receipts", str(receipts), "--ca", str(CA_CERT)]
+    ok = run([keymaker, "verify-receipts", *common])
+    if ok.returncode != 0 or ok.stdout.count("\nok ") + ok.stdout.startswith("ok ") != 2 or "All 2 receipts verified" not in ok.stdout:
+        raise Failed(f"verify-receipts: exit {ok.returncode}: {ok.stdout} {ok.stderr}")
+
+    original = sorted(receipts.glob("3F9A2C-*.json"))[0]
+    edited = json.loads(original.read_text())
+    body = json.loads(base64.b64decode(edited["body"]))
+    body["ip"] = "10.66.6.6"
+    edited["body"] = base64.b64encode(json.dumps(body, separators=(",", ":")).encode()).decode()
+    (receipts / "zz-edited.json").write_text(json.dumps(edited))
+    bad = run([keymaker, "verify-receipts", *common])
+    if bad.returncode != 1 or "FAIL  zz-edited.json" not in bad.stdout or "1 of 3 receipts failed" not in bad.stdout:
+        raise Failed(f"verify-receipts on an edited receipt: exit {bad.returncode}: {bad.stdout}")
+    js = run([keymaker, "verify-receipts", *common, "--json"])
+    lines = [json.loads(x) for x in js.stdout.splitlines()]
+    if js.returncode != 1 or lines[-1] != {"v": 1, "event": "summary", "checked": 3, "failed": 1}:
+        raise Failed(f"verify-receipts --json: {js.stdout}")
+
+    sheet = pathlib.Path(tmp) / "site.csv"
+    exp = run([keymaker, "export-csv", *common, "--out", str(sheet)])
+    rows = list(csv.DictReader(io.StringIO(sheet.read_text(newline=""), newline=""))) if sheet.exists() else []
+    if exp.returncode != 1 or len(rows) != 3:
+        raise Failed(f"export-csv: exit {exp.returncode}, {len(rows)} rows: {exp.stderr}")
+    verified = {r["file"]: r["verified"] for r in rows}
+    if verified.get("zz-edited.json") != "no" or list(verified.values()).count("yes") != 2:
+        raise Failed(f"export-csv: verified column {verified}")
+    good = next(r for r in rows if r["verified"] == "yes")
+    if good["ssid"] != "StMarys-Devices" or not good["received_at_utc"].endswith("Z") or not good["cert_serial"]:
+        raise Failed(f"export-csv: row {good}")
+    if run([keymaker, "export-csv", *common, "--out", str(sheet)]).returncode == 0:
+        raise Failed("export-csv overwrote an existing file")
+    (receipts / "zz-edited.json").unlink()
+    if run([keymaker, "export-csv", *common]).returncode != 0:
+        raise Failed("export-csv to stdout failed with only verified receipts")
+    no_secrets("receipts", ok.stdout, sheet.read_text())
+    print("ok   verify-receipts passes, then fails on an edited receipt; export-csv rows verified, never overwrites")
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
@@ -147,9 +257,11 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="keymaker-cli-") as tmp:
         try:
             check_json_mode(keymaker, sim, tmp)
-            check_factory(keymaker, sim, tmp)
+            ident, factory_label = check_factory(keymaker, sim, tmp)
             check_no_secret_arguments(keymaker)
-        except (Failed, subprocess.TimeoutExpired, json.JSONDecodeError, StopIteration) as e:
+            receipts = check_loop(keymaker, sim, tmp, ident, factory_label)
+            check_receipts(keymaker, tmp, receipts)
+        except (Failed, subprocess.TimeoutExpired, json.JSONDecodeError, StopIteration, KeyError, IndexError) as e:
             print(f"FAILED: {e}", file=sys.stderr)
             return 1
     return 0

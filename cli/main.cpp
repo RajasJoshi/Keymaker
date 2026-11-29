@@ -1,8 +1,11 @@
-// keymaker: the configurator (ARCHITECTURE §2, Stage 4).
+// keymaker: the configurator (ARCHITECTURE §2, CONFIGURATOR.md; Stages 4 and 5).
 //
 //   keymaker                       guided wizard: scan the label, pick or confirm
 //                                  the network, type the password
 //   keymaker --json                the same engine as JSON Lines on stdin/stdout
+//   keymaker --loop                one gateway after another
+//   keymaker verify-receipts       re-check receipts offline with the CA only
+//   keymaker export-csv            receipts as a verified CSV handover sheet
 //   keymaker factory personalize   a new identity for one gateway (PROVISIONING §1.1)
 //
 // Secrets never come from arguments or the environment (other local users can
@@ -11,6 +14,7 @@
 
 #include "keymaker/cli/catalogue.hpp"
 #include "keymaker/cli/engine.hpp"
+#include "keymaker/cli/receipts.hpp"
 #include "keymaker/factory.hpp"
 #include "keymaker/gateway/files.hpp"
 
@@ -163,6 +167,9 @@ class WizardUi final : public Ui {
                     out("  Checking it is a genuine Teton gateway ...");
                 } else if constexpr (std::is_same_v<T, Authenticated>) {
                     out(" ok\n");
+                } else if constexpr (std::is_same_v<T, NetworkSeen>) {
+                    out("  The gateway can see " + ev.ssid + " (" + std::string(signal_word(ev.signal)) +
+                        " signal).\n");
                 } else if constexpr (std::is_same_v<T, Connecting>) {
                     out("  Connecting to " + ev.ssid + " ...\n");
                 } else if constexpr (std::is_same_v<T, WifiFailed>) {
@@ -282,6 +289,8 @@ class JsonUi final : public Ui {
                     emit(Json{{"event", "authenticating"}});
                 } else if constexpr (std::is_same_v<T, Authenticated>) {
                     emit(Json{{"event", "authenticated"}, {"device_id", ev.device_id}});
+                } else if constexpr (std::is_same_v<T, NetworkSeen>) {
+                    emit(Json{{"event", "network_seen"}, {"ssid", ev.ssid}, {"signal", ev.signal}});
                 } else if constexpr (std::is_same_v<T, Connecting>) {
                     emit(Json{{"event", "connecting"}, {"ssid", ev.ssid}});
                 } else if constexpr (std::is_same_v<T, WifiFailed>) {
@@ -328,10 +337,11 @@ class JsonUi final : public Ui {
     std::string device_id;
 };
 
-// ----------------------------------------------------------------- running a job
+// ----------------------------------------------------------------- running jobs
 
 struct Options {
     bool json = false;
+    bool loop = false;
     std::optional<std::string> ssid;
     std::optional<Security> security;
     std::optional<std::string> country;
@@ -353,69 +363,64 @@ Result<std::unique_ptr<Radio>> make_radio(const Options& o) {
 #endif
 }
 
-int run_job(const Options& o) {
-    auto ca_pem = read_text(o.ca);
-    auto anchor = ca_pem ? cert::TrustAnchor::from_pem(*ca_pem)
-                         : Result<cert::TrustAnchor>(fail(ErrorKind::Io, "cannot read " + o.ca.string()));
-    if (!anchor) {
-        err("keymaker: trust anchor " + o.ca.string() + ": " + anchor.error().message() + "\n");
-        return kExitUsage;
+Result<cert::TrustAnchor> load_anchor(const fs::path& ca) {
+    auto pem = read_text(ca);
+    if (!pem) {
+        return fail(ErrorKind::Io, "cannot read " + ca.string());
     }
+    return cert::TrustAnchor::from_pem(*pem);
+}
 
-    // The label: scanned or typed, never an argument (it holds the setup code).
-    std::optional<Label> label;
-    if (o.json) {
-        emit(Json{{"event", "need_label"}});
-        auto a = read_answer();
-        std::optional<Secret> text = a && a->value("answer", "") == "label" ? take_secret(*a, "label") : std::nullopt;
-        if (!text) {
-            emit(Json{{"event", "failed"}, {"code", "cancelled"}, {"message", "Cancelled."}});
-            return kExitFailed;
-        }
-        auto l = parse_label_input(text->view());
-        if (!l) {
-            emit(Json{{"event", "failed"}, {"code", "invalid_label"}, {"message", l.error().message()}});
-            return kExitFailed;
-        }
-        label = std::move(*l);
+/// A failure before any gateway was reached (no radio...).
+void report_error(bool json, std::string_view code, const std::string& text) {
+    if (json) {
+        emit(Json{{"event", "failed"}, {"code", code}, {"message", text}});
     } else {
-        out("keymaker: Wi-Fi setup for Teton gateways\n");
+        err("keymaker: " + text + "\n");
+    }
+}
+
+/// The next label, scanned or typed (never an argument: it holds the setup
+/// code). nullopt stops: end of input, Enter or `stop` with --loop.
+/// `reported` is set when a failure event was already shown.
+std::optional<Label> next_label(const Options& o, bool first, bool& reported) {
+    if (o.json) {
         for (;;) {
-            out("Scan the gateway label, or type ID and code (3F9A2C 12345-67890):  ");
-            auto line = read_secret_line();
-            if (!line || line->view().empty()) {
-                return kExitFailed;
+            emit(Json{{"event", "need_label"}});
+            auto a = read_answer();
+            std::optional<Secret> text =
+                a && a->value("answer", "") == "label" ? take_secret(*a, "label") : std::nullopt;
+            if (!text) {
+                return std::nullopt;
             }
-            auto l = parse_label_input(line->view());
+            auto l = parse_label_input(text->view());
             if (l) {
-                label = std::move(*l);
-                break;
+                return std::move(*l);
             }
-            out("  " + l.error().message() + "\n");
+            emit(Json{{"event", "failed"}, {"code", "invalid_label"}, {"message", l.error().message()}});
+            reported = true;
+            if (!o.loop) {
+                return std::nullopt;
+            }
         }
     }
-
-    auto radio = make_radio(o);
-    if (!radio) {
-        if (o.json) {
-            emit(Json{{"event", "failed"}, {"code", "no_radio"}, {"message", radio.error().message()}});
-        } else {
-            err("keymaker: " + radio.error().message() + "\n");
+    for (;;) {
+        out(first ? "Scan the gateway label, or type ID and code (3F9A2C 12345-67890):  "
+                  : "Scan the next label, or press Enter to stop:  ");
+        auto line = read_secret_line();
+        if (!line || line->view().empty()) {
+            return std::nullopt;
         }
-        return kExitFailed;
+        auto l = parse_label_input(line->view());
+        if (l) {
+            return std::move(*l);
+        }
+        out("  " + l.error().message() + "\n");
     }
-    Engine engine(**radio, std::move(*anchor));
-    const Job job{
-        .label = std::move(*label), .ssid = o.ssid, .security = o.security, .country = o.country, .hidden = o.hidden};
-    const std::string id = job.label.device_id;
+}
 
-    WizardUi wizard;
-    JsonUi json_ui;
-    wizard.device_id = id;
-    json_ui.device_id = id;
-    Ui& ui = o.json ? static_cast<Ui&>(json_ui) : static_cast<Ui&>(wizard);
-    const Outcome result = engine.run(job, ui);
-
+/// Show one job's outcome and save its receipt; returns the job's exit code.
+int report_outcome(const Options& o, const Outcome& result, const std::string& id) {
     if (!result.ok || !result.receipt) {
         const Failure f = result.failure.value_or(Failure{.code = "protocol",
                                                           .attempts_left = std::nullopt,
@@ -453,6 +458,194 @@ int run_job(const Options& o) {
                   : "  Could not save the receipt: " + saved.error().message() + "\n");
     }
     return result.confirmed ? kExitOk : kExitUnconfirmed;
+}
+
+/// The job for one label, with the network given by the options (if any).
+Job make_job(const Options& o, Label label) {
+    return Job{
+        .label = std::move(label), .ssid = o.ssid, .security = o.security, .country = o.country, .hidden = o.hidden};
+}
+
+int run_jobs(const Options& o) {
+    auto anchor = load_anchor(o.ca);
+    if (!anchor) {
+        err("keymaker: trust anchor " + o.ca.string() + ": " + anchor.error().message() + "\n");
+        return kExitUsage;
+    }
+    if (!o.json) {
+        out("keymaker: Wi-Fi setup for Teton gateways\n");
+    }
+    auto radio = make_radio(o);
+    if (!radio) {
+        report_error(o.json, "no_radio", radio.error().message());
+        return kExitFailed;
+    }
+    Engine engine(**radio, std::move(*anchor));
+
+    int online = 0;
+    int unconfirmed = 0;
+    int failed = 0;
+    for (bool first = true;; first = false) {
+        bool reported = false;
+        auto label = next_label(o, first, reported);
+        if (!label) {
+            if (o.loop) {
+                break;
+            }
+            if (o.json && !reported) {
+                emit(Json{{"event", "failed"}, {"code", "cancelled"}, {"message", "Cancelled."}});
+            }
+            return kExitFailed;
+        }
+        const Job job = make_job(o, std::move(*label));
+        const std::string id = job.label.device_id;
+        WizardUi wizard;
+        JsonUi json_ui;
+        wizard.device_id = id;
+        json_ui.device_id = id;
+        Ui& ui = o.json ? static_cast<Ui&>(json_ui) : static_cast<Ui&>(wizard);
+        const int code = report_outcome(o, engine.run(job, ui), id);
+        if (!o.loop) {
+            return code;
+        }
+        if (code == kExitOk) {
+            ++online;
+        } else if (code == kExitUnconfirmed) {
+            ++unconfirmed;
+        } else {
+            ++failed;
+        }
+    }
+    if (o.json) {
+        emit(Json{{"event", "summary"}, {"online", online}, {"unconfirmed", unconfirmed}, {"failed", failed}});
+    } else {
+        out("Done: " + std::to_string(online) + " online, " + std::to_string(unconfirmed) +
+            " joined without confirmation, " + std::to_string(failed) + " failed.\n");
+    }
+    if (failed > 0 || online + unconfirmed == 0) {
+        return kExitFailed;
+    }
+    return unconfirmed > 0 ? kExitUnconfirmed : kExitOk;
+}
+
+// ----------------------------------------------------------------- receipts (CONFIGURATOR §9.3, §9.4)
+
+struct ReceiptOptions {
+    fs::path receipts = default_receipts_dir();
+    fs::path ca = default_ca();
+    bool json = false;
+    std::optional<fs::path> out;
+};
+
+/// Shared parsing for verify-receipts (allow_out false) and export-csv (allow_json false).
+std::optional<ReceiptOptions> parse_receipt_options(std::span<char*> args, bool allow_json, bool allow_out) {
+    ReceiptOptions r;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const std::string_view a(args[i]);
+        const auto value = [&] -> std::optional<std::string> {
+            return i + 1 < args.size() ? std::optional<std::string>(args[++i]) : std::nullopt;
+        };
+        if (a == "--receipts") {
+            r.receipts = value().value_or(r.receipts.string());
+        } else if (a == "--ca") {
+            r.ca = value().value_or(r.ca.string());
+        } else if (a == "--json" && allow_json) {
+            r.json = true;
+        } else if (a == "--out" && allow_out) {
+            auto v = value();
+            if (!v) {
+                return std::nullopt;
+            }
+            r.out = *v;
+        } else {
+            err("keymaker: unknown option " + std::string(a) + "\n");
+            return std::nullopt;
+        }
+    }
+    return r;
+}
+
+Result<std::vector<ReceiptCheck>> load_and_check(const ReceiptOptions& r) {
+    auto anchor = load_anchor(r.ca);
+    if (!anchor) {
+        return fail(ErrorKind::Io, "trust anchor " + r.ca.string() + ": " + anchor.error().message());
+    }
+    return check_receipts(*anchor, r.receipts);
+}
+
+int verify_receipts(std::span<char*> args) {
+    const auto r = parse_receipt_options(args, true, false);
+    if (!r) {
+        err("usage: keymaker verify-receipts [--receipts DIR] [--ca FILE] [--json]\n");
+        return kExitUsage;
+    }
+    auto checks = load_and_check(*r);
+    if (!checks) {
+        err("keymaker: " + checks.error().message() + "\n");
+        return kExitFailed;
+    }
+    std::size_t bad = 0;
+    for (const ReceiptCheck& c : *checks) {
+        bad += c.verified ? 0 : 1;
+        const ResultBody empty;
+        const ResultBody& b = c.body ? *c.body : empty;
+        if (r->json) {
+            Json j{{"event", "receipt"}, {"file", c.file}, {"ok", c.verified}};
+            j["device_id"] = b.device_id;
+            j["ssid"] = b.ssid;
+            j["ip"] = b.ip.value_or("");
+            j["received_at"] = c.received_at != 0 ? iso8601_utc(c.received_at) : std::string();
+            if (!c.verified) {
+                j["error"] = c.problem;
+            }
+            emit(std::move(j));
+        } else if (c.verified) {
+            out("ok    Teton-" + b.device_id + "  " + b.ssid + "  " + b.ip.value_or("?") + "  " +
+                iso8601_utc(c.received_at) + "  " + c.file + "\n");
+        } else {
+            out("FAIL  " + c.file + ": " + c.problem + "\n");
+        }
+    }
+    if (r->json) {
+        emit(Json{{"event", "summary"}, {"checked", checks->size()}, {"failed", bad}});
+    } else if (checks->empty()) {
+        out("No receipts in " + r->receipts.string() + ".\n");
+    } else if (bad == 0) {
+        out("All " + std::to_string(checks->size()) + " receipts verified.\n");
+    } else {
+        out(std::to_string(bad) + " of " + std::to_string(checks->size()) + " receipts failed.\n");
+    }
+    return bad == 0 && !checks->empty() ? kExitOk : kExitFailed;
+}
+
+int export_csv(std::span<char*> args) {
+    const auto r = parse_receipt_options(args, false, true);
+    if (!r) {
+        err("usage: keymaker export-csv [--receipts DIR] [--ca FILE] [--out FILE]\n");
+        return kExitUsage;
+    }
+    auto checks = load_and_check(*r);
+    if (!checks) {
+        err("keymaker: " + checks.error().message() + "\n");
+        return kExitFailed;
+    }
+    std::string csv(csv_header());
+    std::size_t bad = 0;
+    for (const ReceiptCheck& c : *checks) {
+        csv += csv_row(c);
+        bad += c.verified ? 0 : 1;
+    }
+    if (r->out) {
+        if (auto w = write_new_file(*r->out, as_bytes(csv), 0644); !w) {
+            err("keymaker: " + w.error().message() + "\n");
+            return kExitFailed;
+        }
+        err(std::to_string(checks->size()) + " receipts (" + std::to_string(bad) + " not verified) written to " +
+            r->out->string() + "\n");
+    } else {
+        out(csv);
+    }
+    return bad == 0 ? kExitOk : kExitFailed;
 }
 
 // ----------------------------------------------------------------- factory personalize
@@ -586,17 +779,34 @@ int factory_personalize(std::span<char*> args) {
 // ----------------------------------------------------------------- arguments
 
 constexpr std::string_view kUsage =
-    "usage: keymaker [--json] [--ssid SSID] [--security wpa2|wpa3|wpa2/wpa3|open] [--country CC]\n"
+    "usage: keymaker [--json] [--loop] [--ssid SSID] [--security wpa2|wpa3|wpa2/wpa3|open] [--country CC]\n"
     "                [--hidden] [--receipts DIR] [--ca FILE] [--adapter hciN] [--sim PORT ...]\n"
+    "       keymaker verify-receipts [--receipts DIR] [--ca FILE] [--json]\n"
+    "       keymaker export-csv [--receipts DIR] [--ca FILE] [--out FILE]\n"
     "       keymaker factory personalize --ca-cert FILE --ca-key FILE (--device-id ID | --counter FILE)\n"
     "                                    [--out DIR] [--validity-days N]\n"
     "       keymaker --version\n"
     "The label and the Wi-Fi password are typed (or sent on stdin with --json), never given as arguments.\n"
     "Exit: 0 online, 1 failed, 2 usage, 3 joined but not confirmed.\n";
 
-int main_impl(std::span<char*> args) {
-    if (args.size() >= 3 && std::string_view(args[1]) == "factory" && std::string_view(args[2]) == "personalize") {
+/// Subcommands: `factory personalize`, `verify-receipts`, `export-csv`.
+std::optional<int> run_subcommand(std::span<char*> args) {
+    const auto word = [&](std::size_t i) { return i < args.size() ? std::string_view(args[i]) : std::string_view(); };
+    if (word(1) == "factory" && word(2) == "personalize") {
         return factory_personalize(args.subspan(3));
+    }
+    if (word(1) == "verify-receipts") {
+        return verify_receipts(args.subspan(2));
+    }
+    if (word(1) == "export-csv") {
+        return export_csv(args.subspan(2));
+    }
+    return std::nullopt;
+}
+
+int main_impl(std::span<char*> args) {
+    if (auto sub = run_subcommand(args)) {
+        return *sub;
     }
     Options o;
     for (std::size_t i = 1; i < args.size(); ++i) {
@@ -606,6 +816,8 @@ int main_impl(std::span<char*> args) {
         };
         if (a == "--json") {
             o.json = true;
+        } else if (a == "--loop") {
+            o.loop = true;
         } else if (a == "--ssid") {
             o.ssid = value();
         } else if (a == "--security") {
@@ -646,7 +858,7 @@ int main_impl(std::span<char*> args) {
             return kExitUsage;
         }
     }
-    return run_job(o);
+    return run_jobs(o);
 }
 
 } // namespace

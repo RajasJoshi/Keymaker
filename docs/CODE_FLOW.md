@@ -434,13 +434,14 @@ flowchart TB
         SP2 --> PY["tests/vectors/generate.py<br/>+ Python cryptography"]
         PY --> VEC["handshake_v1.json<br/>56 pinned values"]
     end
-    subgraph gtest["ctest (GoogleTest, 102 tests + 2 on D-Bus, 2 Python end-to-end)"]
+    subgraph gtest["ctest (GoogleTest, 112 tests + 2 on D-Bus, 2 Python end-to-end)"]
         TV["test_vectors.cpp<br/>11 tests: byte-for-byte vs reference"]
         TS["test_session.cpp<br/>35 tests: normal flow + attacks"]
         TG["test_gateway.cpp + test_gateway_files.cpp<br/>32 tests: agent core and its files"]
         TEN["test_engine.cpp<br/>9 tests: keymaker engine vs the real agent"]
+        TRC["test_receipts.cpp<br/>10 tests: verify, tamper, CSV"]
         TF["test_factory.cpp<br/>4 tests: personalize, load, handshake"]
-        TCLI["Cli.EndToEnd<br/>keymaker binary: JSON mode, factory, no secrets"]
+        TCLI["Cli.EndToEnd<br/>keymaker binary: JSON mode, factory,<br/>--loop, verify-receipts, export-csv, no secrets"]
         TD["test_status_service.cpp<br/>2 tests under dbus-run-session"]
         TPY["Gateway.PythonConfiguratorOverSim<br/>tests/hw/provision.py vs the real agent<br/>(tests/sim/sim_gateway.cpp)"]
         TP["test_spake2plus.cpp<br/>6 tests: RFC 9383 vector, hostile shares"]
@@ -457,7 +458,7 @@ flowchart TB
         J4["tsan: amd64"]
         J5["release: amd64 + arm64<br/>+ check-hardening.sh"]
         J6["tidy: clang-tidy, findings are errors"]
-        J7["fuzz: 8 targets x 60 s"]
+        J7["fuzz: 9 targets x 60 s"]
         J8["gateway-deb: Ubuntu 24.04 + Debian 13,<br/>amd64 + arm64: teton-gateway + keymaker .deb, SBOMs"]
     end
     ref --> J1
@@ -500,6 +501,7 @@ flowchart TB
     SEED --> T6["fuzz_device_raw<br/>fresh DeviceSession"]
     SEED --> T7["fuzz_device_session<br/>harness does a real handshake,<br/>then seals each input as a record"]
     SEED --> T8["fuzz_configurator<br/>replays the reference handshake,<br/>then seals inputs as device records"]
+    SEED --> T9["fuzz_receipt<br/>parse, verify, CSV row<br/>is one RFC 4180 record"]
 ```
 
 Encryption normally stops a fuzzer at the first record. Two harnesses play the
@@ -631,3 +633,35 @@ sequenceDiagram
     E->>K: Outcome (receipt, confirmed)
     K->>T: "online" + receipt file / {"event":"succeeded"}
 ```
+
+## 18. Batches and receipt audit (stage 5)
+
+```mermaid
+flowchart TB
+    S([keymaker --loop]) --> A["load the CA (trust anchor)"]
+    A --> R["make the radio once<br/>(BlueZ or --sim)"]
+    R --> L{"next label"}
+    L -- "Enter / stop / end of input" --> SUM[/"summary: online, unconfirmed, failed<br/>exit 0, 3 or 1"/]
+    L -- label --> J["make_job from the options<br/>(--ssid, --security, ...)"]
+    J --> E["Engine::run<br/>(NetworkSeen when the SSID is in the scan)"]
+    E -- online --> RC["save receipt (O_EXCL)"]
+    E -- failure --> F[/"failed, shown"/]
+    RC --> L
+    F --> L
+```
+
+```mermaid
+flowchart LR
+    D[("receipts/*.json")] --> P["parse_receipt<br/>(≤ 64 KiB, base64 fields,<br/>32-byte TH)"]
+    P -- bad --> X["verified = no<br/>problem = why"]
+    P --> V["configurator::verify_receipt<br/>at received_at:<br/>cert → CA, names the ID,<br/>sig over TH ‖ body"]
+    V -- bad --> X
+    V --> OK{"body.ok?"}
+    OK -- no --> X
+    OK -- yes --> Y["verified = yes<br/>+ cert serial"]
+    X --> O1["verify-receipts: FAIL line, exit 1"]
+    Y --> O2["verify-receipts: ok line"]
+    X --> C["export-csv row<br/>(RFC 4180, formulas defused)"]
+    Y --> C
+```
+

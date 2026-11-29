@@ -41,7 +41,7 @@ link/   keymaker_link   moves bytes: transport interface + simulated BLE over lo
 gateway/ keymaker_gateway + keymaker-gateway: the gateway agent (Stage 3, section 20)
 cli/    keymaker_cli + keymaker: the configurator (Stage 4, section 21)
 tests/  GoogleTest suite (102 tests) + independent Python reference (tests/vectors/)
-fuzz/   8 libFuzzer targets + seed generator + smoke runner
+fuzz/   9 libFuzzer targets + seed generator + smoke runner
 cmake/  warnings, hardening, sanitizers, clang-tidy wiring
 ```
 
@@ -1324,6 +1324,7 @@ and violated invariants.
 | `fuzz_device_raw` | a fresh gateway session | |
 | `fuzz_device_session` | a gateway after a real handshake | |
 | `fuzz_configurator` | a configurator after a real handshake | |
+| `fuzz_receipt` | receipt files: parse, verify against the demo CA, CSV row (Stage 5) | `verified` exactly when there is no problem; every CSV row is one RFC 4180 record |
 
 **Getting past the encryption.** A fuzzer's random bytes never pass AES-GCM
 authentication, so it would never reach `parse_set_wifi` or the result
@@ -1793,8 +1794,8 @@ Full design: `docs/CONFIGURATOR.md`. The parts, in the order a job uses them:
   likely committed (success, not confirmed). Core errors become catalogue
   codes in `from_error` / `from_device_error`; the engine adds no protocol
   logic of its own.
-* **Catalogue** (`cli/src/catalogue.cpp`): one table of code → text, plus
-  receipts written with `O_EXCL` so none is ever overwritten.
+* **Catalogue** (`cli/src/catalogue.cpp`): one table of code → text.
+  Receipts moved to `receipts.cpp` in Stage 5 (§22).
 * **`main.cpp`**: `WizardUi` (prompts, no echo for the label and passwords)
   and `JsonUi` (JSON Lines; answer lines are wiped after parsing, and
   `take_secret` moves a password out of the parsed JSON and wipes the JSON's
@@ -1807,3 +1808,33 @@ Full design: `docs/CONFIGURATOR.md`. The parts, in the order a job uses them:
   the key PEM through OpenSSL's secure heap (`BIO_s_secmem`), which is
   cleared on free. `CaSigner::from_pem` refuses a non-CA certificate and a
   key that does not match it.
+
+## 22. Batches and receipt audit (Stage 5)
+
+Full design: `docs/CONFIGURATOR.md` §9. Nothing on the wire changed; all of it
+is configurator code over the core's existing receipt verification. Site
+profiles are designed (CONFIGURATOR §9.1) but left out of the code to keep the
+demo simple.
+
+* **Engine** (`cli/src/engine.cpp`): `pick_network` emits `NetworkSeen` when
+  a network given in advance is in the gateway's scan, which the wizard shows
+  instead of a question.
+* **`--loop`** (`run_jobs` in `cli/main.cpp`): trust anchor, radio and engine
+  are created once; `next_label` and `report_outcome` run per gateway, and
+  `make_job` builds each job from the options. A failure is shown and the
+  batch goes on; the summary decides the exit code.
+* **Files**: `write_new_file` (`O_EXCL | O_NOFOLLOW`, then `fsync`) writes
+  receipts and CSV exports, so neither ever replaces an existing file or
+  follows a planted symlink.
+* **Receipts** (`cli/src/receipts.cpp`): `parse_receipt` decodes the file;
+  `check_receipt` calls the core's `configurator::verify_receipt` at the
+  receipt's `received_at` (a receipt records the past, so it must outlive its
+  certificate), then requires `ok: true`. When verification fails, the body
+  is still parsed so the CSV can show what the file claims, marked
+  `verified=no`. `check_receipts` lists `*.json` regular files in name order,
+  and refuses files over 64 KiB before parsing.
+* **CSV** (`csv_field`): RFC 4180 quoting, and a `'` in front of cells that
+  start with `=`, `+`, `-`, `@`, tab or CR, so a spreadsheet never evaluates a
+  hostile SSID as a formula. `fuzz_receipt` checks that every row, from any
+  input, is one well-formed record.
+
