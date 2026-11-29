@@ -15,7 +15,7 @@ Result<std::vector<Bytes>> split(ByteView msg, std::size_t mtu) {
     if (msg.size() > kMaxMessage) {
         return fail(ErrorKind::Invalid, "message larger than 8192 bytes");
     }
-    const std::size_t size = mtu - kOverhead;
+    const std::size_t size = std::min(mtu - kOverhead, kMaxChunk - 1); // PROTOCOL §2.4
     std::vector<Bytes> out;
     std::size_t offset = 0;
     // At least one chunk, even for an empty message.

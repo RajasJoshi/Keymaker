@@ -267,8 +267,14 @@ are the ATT header, leaving 20 for us; one of those is our chunk header, so
 
 ```
 kOverhead = 4   // ATT header (3) + our header (1)
-payload per chunk = mtu - 4
+kMaxChunk = 512 // largest ATT attribute value
+payload per chunk = min(mtu - 4, 511)
 ```
+
+The cap matters only above MTU 516: at the common 517 the MTU alone would
+allow a 514-byte chunk, but an attribute value is at most 512 bytes, and
+BlueZ cuts a longer notification to 512 without an error. The Stage 3
+hardware test lost the last 2 bytes of M2's first chunk that way.
 
 Header byte:
 

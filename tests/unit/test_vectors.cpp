@@ -136,7 +136,7 @@ TEST(Vectors, Chunking) {
         const char* key;
     };
     for (const Case& c : {Case{"m2_b64", 23, "chunks_m2_mtu23_b64"}, Case{"m2_b64", 185, "chunks_m2_mtu185_b64"},
-                          Case{"m1_b64", 517, "chunks_m1_mtu517_b64"}}) {
+                          Case{"m1_b64", 517, "chunks_m1_mtu517_b64"}, Case{"m2_b64", 517, "chunks_m2_mtu517_b64"}}) {
         std::vector<Bytes> expected;
         for (const auto& e : vectors().at(c.key)) {
             expected.push_back(unb64(e.get<std::string>()));

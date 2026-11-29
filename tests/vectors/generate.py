@@ -88,7 +88,7 @@ def th(ctx: bytes, *msgs: bytes) -> bytes:
 
 
 def chunks(msg: bytes, mtu: int) -> list[bytes]:
-    size = mtu - 3 - 1
+    size = min(mtu - 3 - 1, 511)  # a chunk is at most 512 bytes (PROTOCOL §2.4)
     parts = [msg[i:i + size] for i in range(0, len(msg), size)] or [b""]
     out = []
     for i, p in enumerate(parts):
@@ -251,6 +251,7 @@ def main() -> int:
         "chunks_m2_mtu23_b64": [b64(c) for c in chunks(m2, 23)],
         "chunks_m2_mtu185_b64": [b64(c) for c in chunks(m2, 185)],
         "chunks_m1_mtu517_b64": [b64(c) for c in chunks(m1, 517)],
+        "chunks_m2_mtu517_b64": [b64(c) for c in chunks(m2, 517)],
         "site_profile_passphrase": sp["passphrase"],
         "site_profile_iterations": sp["iterations"],
         "site_profile_key_hex": sp_key.hex(),

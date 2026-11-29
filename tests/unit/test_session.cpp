@@ -644,6 +644,14 @@ TEST(Session, ChunkFramingErrors) {
     EXPECT_FALSE(chunk::split(as_bytes("x"), 22).has_value()) << "MTU below 23";
     EXPECT_FALSE(chunk::split(Bytes(8193, 0), 517).has_value()) << "message over 8192 bytes";
     EXPECT_EQ(chunk::split(Bytes{}, 23).value(), std::vector<Bytes>{Bytes{0xC0}});
+    // PROTOCOL §2.4: never longer than the 512-byte ATT value limit, whatever the MTU.
+    for (const std::size_t mtu : {std::size_t{515}, std::size_t{516}, std::size_t{517}}) {
+        const auto pieces = chunk::split(Bytes(2000, 0x41), mtu).value();
+        EXPECT_EQ(pieces.front().size(), std::min<std::size_t>(mtu - 3, 512)) << "MTU " << mtu;
+        for (const Bytes& p : pieces) {
+            EXPECT_LE(p.size(), chunk::kMaxChunk) << "MTU " << mtu;
+        }
+    }
 }
 
 TEST(Session, WifiCredentialsValidation) {

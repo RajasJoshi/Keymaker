@@ -162,6 +162,7 @@ gateway.
 
 | Rule (PROTOCOL §2.5) | How the gateway enforces it | How it is checked |
 |---|---|---|
+| LE only | `[General] ControllerMode = le`: no classic Bluetooth, so an LE pairing derives no BR/EDR link key and bluetoothd makes no classic connection attempts (both seen in the Stage 3 hardware test before this setting) | `btmon`: no `New Link Key` or `Create Connection` during a session |
 | LE Secure Connections only | `[General] SecureConnections = only` | Stage 7 `btmon` trace; a pairing attempt with Secure Connections disabled on the test Pi must fail |
 | Just Works, gateway `NoInputNoOutput` | The agent registers an `org.bluez.Agent1` with capability `NoInputNoOutput` as the default agent. Its `RequestAuthorization` accepts a pairing only while no session is running (it also refuses a second configurator, §4.3) | test client pairs with no prompt on either Pi |
 | 16-byte encryption key | `[GATT] KeySize = 16`: attribute access on a shorter key is refused | Stage 7 `btmon` trace shows the key size |
@@ -414,6 +415,14 @@ PythonConfiguratorOverSim` runs the same client against the real agent over
 the simulated link, so a problem in the client shows up before the Pis.
 
 On **Pi B** (provisioning device):
+
+> **Desktop images: stop PipeWire's Bluetooth MIDI first.** On Raspberry Pi
+> OS with the desktop, PipeWire offers a BLE MIDI service and connects to
+> the MIDI service of every device it meets. In the Stage 3 hardware test
+> that kept Pi B's BlueZ busy, and the client's INFO read was never sent.
+> For a test session, `systemctl --user stop pipewire.socket pipewire
+> wireplumber` on Pi B (audio stops until the next login). The Stage 4
+> configurator must cope with this on technicians' desktops.
 
 ```bash
 sudo apt install ./keymaker_0.2.0~debian13_all.deb              # pulls in python3-bleak, python3-dbus-fast, python3-cryptography

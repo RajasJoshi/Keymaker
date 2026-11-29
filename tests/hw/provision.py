@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import datetime
 import getpass
 import hashlib
@@ -372,10 +373,10 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
         finally:
             # PROTOCOL §2.5: the configurator keeps no bond either. Removing the
             # device also disconnects; best effort, there is nothing to keep.
-            try:
-                await client.unpair()
-            except Exception:  # noqa: BLE001
-                pass
+            # Bounded: after a failure, bleak's unpair() can wait forever (Stage 3
+            # hardware test), which hid the reason for the failure.
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(client.unpair(), timeout=5)
 
 
 def main() -> int:

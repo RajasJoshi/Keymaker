@@ -17,7 +17,9 @@ unprovisioned and deletes every bond itself, §2.5. After stage 3,
 the setup code grew from 8 to 10 digits, §6 and §10, and the registration
 record is derived with scrypt instead of PBKDF2, §4.1, so that a stolen record
 is far more expensive to turn back into the code. Both change the record, the
-shares and every value derived from them, but no message format.)
+shares and every value derived from them, but no message format. The Stage 3 hardware test also capped a chunk at 512
+bytes, §2.4: at an ATT MTU above 516 a chunk used to be longer, which BlueZ
+silently truncates. Chunks at an MTU up to 516 are unchanged.)
 
 This document is the single source of truth. The C++23 core library
 (`core/`, `keymaker_core`), shared by the gateway agent and the command-line
@@ -99,8 +101,13 @@ chunk = header(1 byte) || payload
 header bit 6 (0x40) = START   first chunk of a message
 header bit 7 (0x80) = FINAL   last chunk of a message
 other bits                     must be 0
-payload length            <= ATT_MTU - 3 - 1
+payload length            <= min(ATT_MTU - 3 - 1, 511)
 ```
+
+* A chunk is at most **512 bytes**, the largest attribute value ATT allows
+  (Bluetooth Core, Vol 3, Part F, §3.2.9), even when the ATT MTU (up to 517)
+  would fit more. BlueZ cuts longer values to 512 bytes without an error; the
+  Stage 3 hardware test lost 2 bytes of M2's certificate that way at MTU 517.
 
 * A single-chunk message has header `0xC0`.
 * A START chunk discards any partial message being reassembled.
