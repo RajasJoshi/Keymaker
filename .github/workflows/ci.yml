@@ -192,7 +192,15 @@ jobs:
           keymaker-gui --help
           desktop-file-validate /usr/share/applications/com.example.Keymaker.desktop \
             /usr/share/applications/keymaker-terminal.desktop
-          scripts/check-hardening.sh /usr/bin/keymaker
+          # makepkg strips the packaged binary, and the "in our code" checks
+          # find Keymaker's functions by their symbols. So check the unstripped
+          # build output, and show the installed binary has exactly its code
+          # (strip removes symbols only; .text stays byte for byte the same).
+          built=packaging/arch/src/build/cli/keymaker
+          scripts/check-hardening.sh "$built"
+          objcopy -O binary --only-section=.text "$built" /tmp/built.text
+          objcopy -O binary --only-section=.text /usr/bin/keymaker /tmp/installed.text
+          cmp /tmp/built.text /tmp/installed.text && echo "installed keymaker: same .text as the checked build"
       - name: SBOM (SPDX)
         run: |
           for pkg in packaging/arch/keymaker-*.pkg.tar.zst; do

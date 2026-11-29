@@ -87,6 +87,10 @@ for bin in "$@"; do
         fi
     fi
     dis=$(our_code "$bin")
+    if [[ -z "$dis" ]]; then
+        echo "  (no keymaker:: functions found: stripped binary? the 'in our code' checks need symbols;"
+        echo "   check the unstripped build output instead)"
+    fi
     case "$machine" in
         *X86-64*|*x86-64*|*Advanced\ Micro\ Devices\ X86-64*)
             # -fcf-protection=full: endbr64 landing pads in our code (always
