@@ -695,7 +695,7 @@ TEST(Session, LabelsAndSetupCodes) {
     EXPECT_FALSE(Label::parse("TETON:1;ID=3F9A2C;").has_value());
     EXPECT_FALSE(Label::parse("WIFI:S:x;;").has_value());
     EXPECT_FALSE(Label::make("3F9A2", kCode).has_value());
-    EXPECT_FALSE(Label::make("3F9A2C", "48213907").has_value()) << "old 8-digit labels are refused";
+    EXPECT_FALSE(Label::make("3F9A2C", "48213907").has_value()) << "8-digit codes are refused";
     EXPECT_FALSE(Label::make("3F9A2C", "48213907561").has_value());
     EXPECT_FALSE(Label::make("3F9A2C", "48213-9075x").has_value());
 }

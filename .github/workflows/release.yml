@@ -1,6 +1,6 @@
-# Release (docs/RELEASE.md): pushing a v* tag (only the owner does that) runs
+# Release (docs/RELEASE.md): pushing a v* tag (maintainers only) runs
 # the whole CI gate, then attests every package, SBOM and SHA256SUMS with
-# Sigstore build provenance and creates a DRAFT GitHub Release. The owner
+# Sigstore build provenance and creates a DRAFT GitHub Release. A maintainer
 # reviews the draft and publishes it; this workflow never publishes.
 name: release
 
@@ -52,7 +52,7 @@ jobs:
     needs: [version, ci]  # nothing is attested or drafted unless both passed
     runs-on: ubuntu-24.04
     # R21 (SECURITY_MODEL §11): give the "release" environment required
-    # reviewers (Settings > Environments) and this job waits for the owner's
+    # reviewers (Settings > Environments) and this job waits for a maintainer's
     # approval before anything is attested. Without that setting GitHub creates
     # the environment unprotected and the job runs as before (RELEASE.md §1.3).
     environment: release

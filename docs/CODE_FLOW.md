@@ -3,8 +3,9 @@
 How the code is organised and how data moves through it. Diagrams are
 [Mermaid](https://mermaid.js.org/) and render directly on GitHub.
 
-Status legend: solid boxes exist today (stages 1–3); dashed boxes are planned
-(stage in brackets). The code is C++23, built with Clang 19+.
+Everything drawn here exists in the code, except where a box says
+"designed". The code is C++23, built with Clang 19+. The reasons behind the
+design, the history and the hardware results are in CODE_WALKTHROUGH §30–§32.
 
 * [1. Libraries and source files](#1-libraries-and-source-files)
 * [2. The sans-IO pattern: how bytes flow](#2-the-sans-io-pattern-how-bytes-flow)
@@ -22,6 +23,16 @@ Status legend: solid boxes exist today (stages 1–3); dashed boxes are planned
 * [14. Fuzzing](#14-fuzzing)
 * [15. Memory safety rules in the code](#15-memory-safety-rules-in-the-code)
 * [16. Compute agent (stage 3)](#16-compute-agent-stage-3)
+* [17. Configurator: one job (stage 4)](#17-configurator-one-job-stage-4)
+* [18. Batches and receipt audit (stage 5)](#18-batches-and-receipt-audit-stage-5)
+* [19. Technician GUI and releases (stage 6)](#19-technician-gui-and-releases-stage-6)
+* [20. Risk-register fixes (2026-11-30)](#20-risk-register-fixes-2026-11-30)
+* [21. The compute daemon: events in, actions out](#21-the-compute-daemon-events-in-actions-out)
+* [22. JSON mode: one job, as a conversation](#22-json-mode-one-job-as-a-conversation)
+* [23. Who may do what on the compute](#23-who-may-do-what-on-the-compute)
+* [24. Writing a receipt safely](#24-writing-a-receipt-safely)
+* [25. Installing `teton-compute`](#25-installing-teton-compute)
+* [26. Defence in layers](#26-defence-in-layers)
 
 ---
 
@@ -432,20 +443,20 @@ flowchart TB
     subgraph ref["Independent reference"]
         RFC["RFC 9383 test vector"] --> SP2["tests/vectors/spake2plus.py<br/>pure-Python SPAKE2+"]
         SP2 --> PY["tests/vectors/generate.py<br/>+ Python cryptography"]
-        PY --> VEC["handshake_v1.json<br/>56 pinned values"]
+        PY --> VEC["handshake_v1.json<br/>58 pinned values"]
     end
-    subgraph gtest["ctest (GoogleTest, 114 tests + 2 on D-Bus, 3 Python end-to-end)"]
-        TV["test_vectors.cpp<br/>11 tests: byte-for-byte vs reference"]
-        TS["test_session.cpp<br/>35 tests: normal flow + attacks"]
-        TG["test_compute.cpp + test_compute_files.cpp<br/>32 tests: agent core and its files"]
+    subgraph gtest["ctest (GoogleTest, 122 tests + 2 on D-Bus, 3 Python end-to-end)"]
+        TV["test_vectors.cpp<br/>12 tests: byte-for-byte vs reference"]
+        TS["test_session.cpp<br/>36 tests: normal flow + attacks"]
+        TG["test_compute.cpp + test_compute_files.cpp<br/>34 tests: agent core, its files,<br/>no secret in journal / status / state"]
         TEN["test_engine.cpp<br/>9 tests: keymaker engine vs the real agent"]
-        TRC["test_receipts.cpp<br/>12 tests: verify, tamper, duplicates,<br/>CSV, safe writes, terminal escaping"]
-        TF["test_factory.cpp<br/>4 tests: personalize, load, handshake"]
+        TRC["test_receipts.cpp<br/>13 tests: verify, tamper, duplicates,<br/>CSV, safe writes, terminal escaping,<br/>technical fields only"]
+        TF["test_factory.cpp<br/>6 tests: personalize, enroll + CSR,<br/>load, handshake"]
         TCLI["Cli.EndToEnd<br/>keymaker binary: JSON mode, factory,<br/>--loop, verify-receipts, export-csv, no secrets"]
         TGUI["Gui.Driver<br/>keymaker-gui JobDriver vs the real<br/>keymaker + agent, no display"]
         TD["test_status_service.cpp<br/>2 tests under dbus-run-session"]
         TPY["Compute.PythonConfiguratorOverSim<br/>tests/hw/provision.py vs the real agent<br/>(tests/sim/sim_compute.cpp)"]
-        TP["test_spake2plus.cpp<br/>7 tests: RFC 9383 vector, hostile shares"]
+        TP["test_spake2plus.cpp<br/>8 tests: RFC 9383 vector, hostile shares,<br/>fresh shares"]
         TE["test_e2e.cpp<br/>2 tests: real sockets, 2 threads, air capture"]
         TB["test_base64.cpp<br/>2 tests: strict decoding"]
     end
@@ -460,8 +471,9 @@ flowchart TB
         J5["release: amd64 + arm64<br/>+ check-hardening.sh"]
         J6["tidy: clang-tidy, findings are errors"]
         J7["fuzz: 9 targets x 60 s"]
-        J8["compute-deb: Ubuntu 24.04 + Debian 13,<br/>amd64 + arm64: teton-compute + keymaker .deb, SBOMs,<br/>desktop-file-validate"]
-        J9["arch-package: archlinux container,<br/>makepkg (all tests), install, SBOM"]
+        J8["compute-deb: Ubuntu 24.04 + Debian 13,<br/>amd64 + arm64: teton-compute, keymaker,<br/>keymaker-demo-factory .deb, SPDX 3.0.1 SBOMs<br/>(validated), desktop-file-validate"]
+        J9["arch-package: archlinux container,<br/>makepkg (all tests), install,<br/>hardening, SPDX 3.0.1 SBOM"]
+        J10["python lint: ruff check (ruff.toml)"]
     end
     subgraph cq[".github/workflows/codeql.yml (pushes, pull requests, weekly)"]
         Q1["CodeQL security-extended:<br/>C/C++ (release build, no tests),<br/>Python (GUI, scripts), workflows"]
@@ -591,7 +603,7 @@ sequenceDiagram
     D->>A: on_wifi_result(outcome)
     A->>S: reply_result(body + boot_id, uptime)
     A-->>D: Notify(signed result), Publish(status)
-    Note over A: provisioned only once the success result was sent;<br/>finish or disconnect then turns Bluetooth off
+    Note over A: provisioned only once the success result was sent,<br/>finish or disconnect then turns Bluetooth off
 ```
 
 Timers: the agent reports `next_deadline_ms()`; the daemon keeps exactly one
@@ -735,3 +747,144 @@ sequenceDiagram
 ```
 
 802.1X EAP-TLS (R17) is designed, not built: PROTOCOL §17.
+
+## 21. The compute daemon: events in, actions out
+
+`compute/glib/main.cpp`: every system event becomes one call on the sans-IO
+`Agent`; the `Actions` it returns are carried out by the adapters, and one
+GLib timer is re-armed at `next_deadline_ms()`.
+
+```mermaid
+flowchart LR
+    subgraph sys["System services (D-Bus)"]
+        BZ["bluetoothd"]
+        NM["NetworkManager"]
+        BUS["system bus clients<br/>(keymaker-compute reset, the compute application)"]
+    end
+    subgraph daemon["keymaker-compute run"]
+        BA["Bluez adapter<br/>GATT app, advertisement, agent"]
+        NA["Nm adapter<br/>scan, connection, ping, watch"]
+        SA["StatusService<br/>properties, Reset, OpenSetupWindow"]
+        T["GLib timer"]
+        AG["compute::Agent (sans-IO)"]
+        RD["regdomain<br/>nl80211"]
+        J["journal (sd_journal_sendv)"]
+    end
+    BZ -- "connected / write / disconnected" --> BA
+    NM -- "scan done / state changed" --> NA
+    BUS -- "Reset / OpenSetupWindow" --> SA
+    BA -- "on_connected, on_write, on_disconnected" --> AG
+    NA -- "on_scan_result, on_wifi_result, on_connectivity" --> AG
+    SA -- "reset, open_setup_window" --> AG
+    T -- "on_timer" --> AG
+    AG -- "Notify, Disconnect (+500 ms), SetAdvertising, SetBluetooth" --> BA
+    AG -- "RequestScan, ApplyWifi, CancelWifi, DeleteWifi" --> NA
+    AG -- "SetCountry" --> RD
+    AG -- "Publish" --> SA
+    AG -- "Log" --> J
+    SA -- "PropertiesChanged, /run/keymaker/state.json,<br/>start keymaker-provisioned.target" --> BUS
+```
+
+## 22. JSON mode: one job, as a conversation
+
+What `keymaker --json` writes (events) and reads (answers); the GUI's
+`JobDriver` is exactly this client. Secrets only travel in answers.
+
+```mermaid
+sequenceDiagram
+    participant C as client (script or keymaker-gui)
+    participant K as keymaker --json
+    participant G as compute
+    K->>C: {"event":"need_label"}
+    C->>K: {"answer":"label","label":"TETON:1#59;ID=…#59;CODE=…#59;"}
+    K->>C: scanning, found (rssi), authenticating
+    K->>G: BLE: connect, pair, SPAKE2+ handshake, certificate check
+    K->>C: authenticated
+    alt no --ssid given
+        K->>C: {"event":"choose_network","networks":[…]}
+        C->>K: {"answer":"network","ssid":"…"}
+    else --ssid given and seen
+        K->>C: network_seen (signal)
+    end
+    K->>C: {"event":"need_password","ssid":"…"}
+    C->>K: {"answer":"password","psk":"…"} (wiped after use)
+    K->>G: set_wifi (sealed record)
+    K->>C: connecting
+    alt wrong password
+        K->>C: wifi_failed, then need_retry
+        C->>K: {"answer":"retry","retry":true}
+    end
+    G->>K: signed result, then bye after finish
+    K->>C: {"event":"succeeded","confirmed":true,"receipt":"…"} or failed (code, message)
+    Note over C,K: with --loop: need_label again, {"answer":"stop"} → summary
+```
+
+## 23. Who may do what on the compute
+
+Two independent checks guard the privileged methods; reading the status needs
+only group membership.
+
+```mermaid
+flowchart TB
+    CALL["D-Bus call to com.example.Keymaker1"] --> POL{"D-Bus policy<br/>(com.example.Keymaker1.conf)"}
+    POL -- "user keymaker: own the name" --> OWN["the agent itself"]
+    POL -- "root: anything" --> M
+    POL -- "group keymaker: Get / GetAll" --> READ["status read"]
+    POL -- "group keymaker-admin: read + Reset / OpenSetupWindow" --> M["method call reaches the agent"]
+    POL -- "anyone else" --> DENY["AccessDenied<br/>(the client prints: not allowed, use sudo<br/>or join keymaker / keymaker-admin)"]
+    M --> UID{"may_reset():<br/>caller's uid from the bus<br/>root, or member of keymaker-admin?"}
+    UID -- yes --> DO["Reset() / OpenSetupWindow()"]
+    UID -- no --> DENY2["error: not allowed"]
+```
+
+## 24. Writing a receipt safely
+
+`cli/src/receipts.cpp`: a receipt or CSV export never replaces a file, is
+never seen half-written, and survives a power cut once reported saved.
+
+```mermaid
+flowchart LR
+    R["signed result"] --> N["name: ID-unixtime.json<br/>(-2, -3 … if taken)"]
+    N --> T["write_temp: hidden temp file<br/>O_EXCL | O_NOFOLLOW, write, fsync, close"]
+    T --> P{"publish: renameat2<br/>RENAME_NOREPLACE"}
+    P -- "exists" --> N
+    P -- "no renameat2 support" --> L["link() then unlink(temp)"]
+    P -- ok --> S["sync_dir: fsync the directory"]
+    L --> S
+    S --> OK["reported saved"]
+    D["default directory"] --> X{"XDG_DATA_HOME absolute<br/>without '..'?"}
+    X -- yes --> XD["$XDG_DATA_HOME/keymaker/receipts"]
+    X -- no --> HD["home from the password database<br/>/.local/share/keymaker/receipts"]
+```
+
+## 25. Installing `teton-compute`
+
+```mermaid
+flowchart TB
+    I["apt install teton-compute"] --> F["files: keymaker-compute, audit, unit, target,<br/>sysusers, D-Bus policy, polkit rule,<br/>bluetooth drop-in + bluetooth-main.conf, compute.conf"]
+    F --> PI["postinst"]
+    PI --> U["systemd-sysusers: user keymaker,<br/>group keymaker-admin, keymaker in bluetooth"]
+    PI --> ID{"/var/lib/keymaker/identity<br/>already has an identity?"}
+    ID -- no --> DEMO["copy the demo identity (0600, keymaker)"]
+    ID -- yes --> KEEP["leave it alone"]
+    PI --> DB["reload D-Bus (policy before the agent starts)"]
+    PI --> BT["restart bluetoothd with Keymaker's config"]
+    PI --> EN["enable + restart keymaker-compute<br/>(starts only if an identity exists)"]
+```
+
+## 26. Defence in layers
+
+Each layer still holds if the one below it fails (SECURITY_MODEL §7).
+
+```mermaid
+flowchart BT
+    L0["L0 physical: no button; only the ID on the compute,<br/>the code on a removable card; storage behind the enclosure"]
+    L1["L1 BLE link: LE Secure Connections, 16-byte key, no bond"]
+    L2["L2 handshake: SPAKE2+ (scrypt record) + device certificate,<br/>signature over the transcript, lockout, setup window"]
+    L3["L3 records: AES-256-GCM, transcript-bound keys,<br/>counters, padding"]
+    L4["L4 application: credentials only after authentication,<br/>signed results, commit on finish"]
+    L5["L5 implementation: sans-IO, wiped secrets, strict parsers,<br/>sanitizers, fuzzing, hardening, CodeQL"]
+    L6["L6 life cycle: Bluetooth off once provisioned,<br/>reset only by an administrator"]
+    L7["L7 supply chain: attestations, SBOMs,<br/>SHA-pinned actions, draft releases"]
+    L0 --> L1 --> L2 --> L3 --> L4 --> L5 --> L6 --> L7
+```

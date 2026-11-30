@@ -1,21 +1,21 @@
-# Releases (Stage 6)
+# Releases
 
 How a Keymaker release is built, signed and published, and how to check and
-install one. Owner's decisions, 2026-11-29:
+install one.
 
-| Topic | Decision |
+| Topic | Choice |
 |---|---|
-| Packages | Two, one per device: `teton-compute` (the compute) and `keymaker` (the provisioning device), **both built per distribution and architecture**: Ubuntu 24.04 and Debian 13 (Raspberry Pi OS 13), amd64 and arm64. Eight `.deb` files per release. Plus, for the demo only, `keymaker-demo-factory` with the demo CA private key (§2.1, owner's decision 2026-11-30): twelve `.deb` files per release |
+| Packages | One per device, `teton-compute` (the compute) and `keymaker` (the provisioning device). Both are **built per distribution and architecture**: Ubuntu 24.04 and Debian 13 (Raspberry Pi OS 13), amd64 and arm64. Plus, for the demo only, `keymaker-demo-factory` with the demo CA private key (§2.1). Twelve `.deb` files per release |
 | Arch Linux | `keymaker` only (for a technician laptop): `packaging/arch/PKGBUILD`, built locally with `makepkg -si` and by CI (x86_64); attested and released like the `.deb` files (§6). `teton-compute` stays Debian/Ubuntu |
-| GUI | `keymaker-gui` (Python + GTK 4) ships in the `keymaker` package; the menu entry **Keymaker** opens it (§5, CONFIGURATOR §10) |
-| `keymaker-provision` | the Python hardware-test client stays in the `keymaker` package, with its Python dependencies |
+| GUI | `keymaker-gui` (Python + GTK 4) ships in the `keymaker` package; the menu entry **Keymaker** opens it (§5, CONFIGURATOR §9) |
+| `keymaker-provision` | the Python test client ships in the `keymaker` package, with its Python dependencies |
 | Signing | Sigstore build-provenance attestations (GitHub) for every `.deb`, every SBOM and `SHA256SUMS`; no long-lived signing key |
-| Publishing | a `v*` tag creates a **draft** GitHub Release; the owner reviews it and presses Publish |
+| Publishing | a `v*` tag creates a **draft** GitHub Release; a maintainer reviews it and presses Publish |
 | Workflow actions | every third-party action is pinned by full commit SHA, with its version in a comment (`actions/checkout@3d3c42e… # v7.0.1`), so a moved or hijacked tag cannot change what builds and attests a release. `.github/dependabot.yml` proposes updates weekly; review the action's release before merging |
 
 ---
 
-## 1. Cutting a release (the owner)
+## 1. Cutting a release
 
 1. Set the version in `CMakeLists.txt` (`project(keymaker VERSION X.Y.Z …)`)
    and the same `pkgver=X.Y.Z` in `packaging/arch/PKGBUILD` (with
@@ -26,23 +26,19 @@ install one. Owner's decisions, 2026-11-29:
    | Job | What it does |
    |---|---|
    | `version` | the project version must be `X.Y.Z`, the tag exactly `vX.Y.Z`, and the `PKGBUILD` `pkgver` the same `X.Y.Z`; anything else stops the release |
-   | `ci` | the whole of `ci.yml` as a reusable workflow: vectors, format, ASan/UBSan, TSan, release builds with hardening checks, clang-tidy, fuzzing, the eight `.deb` packages and the Arch package, each with its SBOM |
+   | `ci` | the whole of `ci.yml` as a reusable workflow: vectors, format, ASan/UBSan, TSan, release builds with hardening checks, clang-tidy, Python lint, fuzzing, the twelve `.deb` packages and the Arch package, each with its validated SBOM |
    | `publish` | downloads the packages and SBOMs (12 `.deb`, 1 Arch, 13 SBOMs, or it stops), writes `SHA256SUMS`, attests every file, and creates the draft release with the notes from `packaging/release-notes.md` |
 
 4. Open the draft on GitHub, check the files and notes, and press **Publish**.
 
-### 1.1 The draft-release step (added by the owner)
+### 1.1 The draft-release step
 
-`release.yml` ends with a comment where the step that creates the draft
-release goes. Claude does not write it: the repository's no-git-commits hook
-blocks any command text that creates a release, even inside a file, and
-CLAUDE.md says not to work around the hook. The owner adds it (with the
-GitHub CLI preinstalled on the runner, the `gh` command creating a release
-with `--draft --verify-tag`, the notes file `notes.md`, and the files `dist/*.deb dist/*.pkg.tar.zst
-dist/*.spdx.json dist/SHA256SUMS`; environment `GH_TOKEN: ${{ github.token }}` and
-`GH_REPO: ${{ github.repository }}`).
+The last step of `release.yml`, **Draft release**, creates the draft with the
+GitHub CLI on the runner (`--draft --verify-tag`, the notes from `notes.md`,
+the files `dist/*.deb dist/*.pkg.tar.zst dist/*.spdx.json dist/SHA256SUMS`;
+`GH_TOKEN` and `GH_REPO` from the workflow).
 
-### 1.2 Versioning (owner's decision 2026-11-29: `vX.Y.Z` only)
+### 1.2 Versioning (`vX.Y.Z` only)
 
 One number, `project(keymaker VERSION X.Y.Z)` in `CMakeLists.txt`, is the
 version of everything; there are no release-candidate tags.
@@ -61,9 +57,9 @@ wire protocol has its own version (`TETON-PROV-v1`, PROTOCOL.md), which only
 changes with the bytes on the wire.
 
 Nothing is published if any CI job fails. The workflow never pushes, tags or
-publishes on its own; the tag and the Publish button are the owner's.
+publishes on its own; the tag and the Publish button are a maintainer's.
 
-### 1.3 Repository settings that protect releases (R21, owner)
+### 1.3 Repository settings that protect releases (R21)
 
 The attestations prove a file came from this repository's release workflow;
 they are only as strong as the control over that workflow
@@ -72,10 +68,10 @@ they are only as strong as the control over that workflow
 1. **Two-factor authentication** for every account with write access.
 2. **Branch protection on `main`:** pull requests only, CI (and CodeQL)
    required to pass, at least one review, no force-pushes.
-3. **Tag protection:** a ruleset so only the owner can create `v*` tags.
+3. **Tag protection:** a ruleset so only maintainers can create `v*` tags.
 4. **`release` environment** (Settings → Environments → New environment
-   `release`): add yourself as a required reviewer. The `publish` job runs in
-   this environment, so after CI passes it waits for your approval before
+   `release`): add the maintainers as required reviewers. The `publish` job runs in
+   this environment, so after CI passes it waits for a maintainer's approval before
    anything is attested or drafted. Without the setting GitHub creates the
    environment unprotected and the job runs straight away.
 5. **Dependabot pull requests** (`.github/dependabot.yml`): read the action's
@@ -98,7 +94,7 @@ other way round is not tested, so pick the file for your distribution.
 
 ### 2.1 The demo factory key (`keymaker-demo-factory`)
 
-Owner's decision 2026-11-30: for the demo, the demo CA's private key ships in
+For the demo, the demo CA's private key ships in
 its own package, so the factory step (`keymaker-compute enroll` → `keymaker
 factory personalize --csr`, CONFIGURATOR.md §6) works on a lab machine right
 after install:
@@ -142,15 +138,15 @@ fetch the bundle first on a connected machine
 by this repository's release workflow from the named commit, and was not
 changed afterwards. It does not prove the source is free of bugs, and it is
 not an apt repository signature: `apt` does not check attestations, so check
-before installing. A signed apt repository was considered and left out
-(owner's decision); it would let Pis install with plain `apt install`.
+before installing. A signed apt repository is not provided; it would let
+computes install with plain `apt install`.
 
 ## 4. Installing
 
 ```bash
-# compute (Pi A)
+# compute
 sudo apt install ./teton-compute_<ver>~debian13_arm64.deb
-# provisioning device (Pi B or a laptop)
+# provisioning device (technician laptop or Pi)
 sudo apt install ./keymaker_<ver>~debian13_arm64.deb
 # demo factory station only (§2.1)
 sudo apt install ./keymaker-demo-factory_<ver>~debian13_arm64.deb
@@ -158,7 +154,7 @@ sudo apt install ./keymaker-demo-factory_<ver>~debian13_arm64.deb
 
 Installing over an earlier build with the **same** version needs
 `--reinstall`; a new version upgrades normally. `teton-compute` installs the
-DEMO identity only on a compute that has none (COMPUTE.md §13.1).
+DEMO identity only on a compute that has none (COMPUTE.md §13).
 
 ## 5. The GUI and the menu entries (`keymaker` package)
 
@@ -167,12 +163,12 @@ desktop), the package adds two entries to the applications menu (Internet /
 Network), so a technician never has to open a shell:
 
 * **Keymaker** opens `keymaker-gui`, the GTK 4 technician GUI (CONFIGURATOR
-  §10), for one compute.
+  §9), for one compute.
 * **Keymaker (terminal)** opens a terminal running the wizard for one compute
   and keeps the window open at the end until Enter is pressed, so the result
   can be read.
 * Both entries have the action **Several computes (batch)**: the GUI starts
-  with `--batch`, the wizard with `--loop` (CONFIGURATOR §9.2).
+  with `--batch`, the wizard with `--loop` (CONFIGURATOR §8.2).
 
 | File | Installed as |
 |---|---|
@@ -188,7 +184,7 @@ which `apt` installs by default; on Arch they are dependencies.
 
 ## 6. Arch Linux (`keymaker` only)
 
-For a technician laptop running Arch (owner's decision 2026-11-29):
+For a technician laptop running Arch:
 
 ```bash
 cd packaging/arch
@@ -216,10 +212,3 @@ makepkg -si          # builds from this checkout, runs all tests, installs
 * The GUI runs on Arch as on Debian (GTK 4 from `gtk4`, PyGObject from
   `python-gobject`); without installing, `python3 gui/keymaker_gui.py` runs
   it from the checkout against `build/release/cli/keymaker`.
-
-## 7. Already in place from Stage 3
-
-The compute-side Stage 6 items in ARCHITECTURE §4 were built with the agent
-and verified on the Pis: the systemd service and `keymaker-provisioned.target`,
-the D-Bus policy, the polkit rule, and the sysusers entry (user `keymaker`,
-group `keymaker-admin`). See COMPUTE.md §9 and §13.1.

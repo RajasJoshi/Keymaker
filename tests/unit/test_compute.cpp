@@ -5,10 +5,13 @@
 #include "helpers.hpp"
 #include "keymaker/chunk.hpp"
 #include "keymaker/compute/agent.hpp"
+#include "keymaker/compute/files.hpp"
 #include "keymaker/configurator.hpp"
 #include "keymaker/label.hpp"
 
+#include <fstream>
 #include <gtest/gtest.h>
+#include <iterator>
 
 using namespace keymaker;
 using namespace keymaker::test;
@@ -61,6 +64,8 @@ struct Bench {
     chunk::Reassembler rx;
     std::vector<WifiCredentials> applied; // what the agent asked NetworkManager to join
     int scans = 0;
+    std::vector<std::string> journal;      // every Log action: what reaches the journal
+    std::vector<StatusSnapshot> published; // every Publish action: the D-Bus status and state file
 
     Bench() : agent(genuine(), attempts, store, "test-boot") {}
 
@@ -86,6 +91,10 @@ struct Bench {
                                                   w->creds.hidden, w->creds.country});
             } else if (std::holds_alternative<RequestScan>(a)) {
                 ++scans;
+            } else if (const auto* l = std::get_if<Log>(&a)) {
+                journal.push_back(l->event + " " + l->detail);
+            } else if (const auto* p = std::get_if<Publish>(&a)) {
+                published.push_back(p->status);
             }
         }
     }
@@ -142,7 +151,9 @@ struct Bench {
         } else {
             o.reason = reason;
         }
-        return deliver(agent.on_wifi_result(o, now));
+        const Actions a = agent.on_wifi_result(o, now);
+        observe(a);
+        return deliver(a);
     }
 
     void advance_ms(std::uint64_t ms) {
@@ -566,4 +577,40 @@ TEST(Compute, DisconnectWhileConnectingCancelsTheWifiAttempt) {
     const Actions a = b.agent.on_disconnected(kA, b.now);
     EXPECT_TRUE(has<CancelWifi>(a));
     EXPECT_EQ(b.store.state.state, LifecycleState::Unprovisioned);
+}
+
+TEST(Compute, NoSecretReachesTheJournalTheStatusServiceOrTheStateFile) {
+    // SECURITY_MODEL invariant 6: a whole session, with a wrong
+    // password and a retry, then finish. Every journal line, every status the
+    // D-Bus service and /run/keymaker/state.json publish, and the persisted
+    // state file are searched for the passwords and the setup code.
+    Bench b;
+    b.observe(b.start());
+    ASSERT_TRUE(std::holds_alternative<configurator::Authenticated>(b.handshake().value()));
+    (void)b.set_wifi("not-the-password");
+    (void)b.wifi_answer(false, FailureReason::WrongPassword);
+    (void)b.set_wifi(kPsk);
+    (void)b.wifi_answer(true);
+    b.observe(b.write(kA, b.cfg->request_finish().value()));
+    ASSERT_EQ(b.agent.status().state, LifecycleState::Provisioned);
+    ASSERT_FALSE(b.journal.empty());
+    ASSERT_FALSE(b.published.empty());
+
+    std::string everything;
+    for (const std::string& line : b.journal) {
+        everything += line + "\n";
+    }
+    for (const StatusSnapshot& s : b.published) {
+        everything += as_chars(status_json(s.state, s.device_id, s.session_active, s.setup_window_open, s.last_result));
+    }
+    TempDir d;
+    ASSERT_TRUE(FileStateStore(d.path / "state.json").save(b.store.state).has_value());
+    std::ifstream state_file(d.path / "state.json");
+    everything += std::string(std::istreambuf_iterator<char>(state_file), {});
+
+    for (const std::string_view secret :
+         {kPsk, std::string_view("not-the-password"), kCode, std::string_view("48213-90756")}) {
+        EXPECT_EQ(everything.find(secret), std::string::npos) << "a secret reached the journal, status or state";
+        EXPECT_EQ(everything.find(to_hex(as_bytes(secret))), std::string::npos) << "a secret, hex-encoded";
+    }
 }

@@ -5,7 +5,7 @@ if [ "$1" = configure ]; then
     # DEMO: one common identity for every compute (Teton-3F9A2C, setup code
     # 48213-90756). Installed only when the compute has no identity yet, so a
     # factory identity is never overwritten. Production computes get a unique
-    # identity from the factory and do not ship this (docs/COMPUTE.md §13.1).
+    # identity from the factory and do not ship this (docs/COMPUTE.md §13).
     id=/var/lib/keymaker/identity
     demo=/usr/share/teton-compute/demo-identity
     if [ ! -e "$id/device-id" ] && [ ! -e "$id/device.key" ]; then

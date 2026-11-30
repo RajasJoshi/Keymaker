@@ -48,8 +48,8 @@ endif()
 
 # The Python test configurator (tests/hw/provision.py, built on the independent
 # Python reference) provisions the real compute agent over the simulated link
-# (tests/sim/sim_compute.cpp): checks the hardware test client against the
-# C++ agent before any Pi is involved (docs/COMPUTE.md §12).
+# (tests/sim/sim_compute.cpp): checks the Python test client against the C++
+# agent without hardware (docs/COMPUTE.md §12).
 add_executable(keymaker_sim_compute sim/sim_compute.cpp)
 target_link_libraries(keymaker_sim_compute PRIVATE keymaker::compute keymaker::link)
 target_compile_definitions(keymaker_sim_compute PRIVATE KEYMAKER_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
@@ -68,7 +68,7 @@ else()
   message(STATUS "python3 with cryptography not found: skipping Compute.PythonConfiguratorOverSim")
 endif()
 
-# The keymaker binary end to end (Stage 4): JSON mode against the real agent,
+# The keymaker binary end to end: JSON mode against the real agent,
 # factory personalize, no secrets in arguments or events (tests/cli/run_cli_e2e.py).
 if(TARGET keymaker AND Python3_FOUND)
   add_test(NAME Cli.EndToEnd
@@ -78,7 +78,7 @@ if(TARGET keymaker AND Python3_FOUND)
 endif()
 
 # The GUI's JobDriver against the real keymaker and agent, without GTK or a
-# display (tests/gui/run_gui_driver.py, CONFIGURATOR §10.4).
+# display (tests/gui/run_gui_driver.py, CONFIGURATOR §9.4).
 if(TARGET keymaker AND Python3_FOUND)
   add_test(NAME Gui.Driver
            COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/gui/run_gui_driver.py $<TARGET_FILE:keymaker>

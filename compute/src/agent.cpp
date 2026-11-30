@@ -200,7 +200,7 @@ Actions Agent::reset(Clock now) {
     last_sent_result_.reset();
     down_since_ms_.reset();
     // The attempt counter is kept on purpose: a reset must not hand out new
-    // guesses (COMPUTE.md §14 Q5).
+    // guesses (COMPUTE.md §3).
     set_state(LifecycleState::Unprovisioned, out);
     window_until_ms_ = now.mono_ms + cfg_.setup_window_ms;
     window_open_ = false; // reopen from scratch: power on and advertise again

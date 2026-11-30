@@ -9,10 +9,12 @@
 | `teton-demo-root-ca.key` | P-256 private key of the demo root CA (intentionally committed) |
 | `teton-demo-root-ca.crt` | Self-signed demo root certificate: `CA:TRUE, pathlen:0`, 20 years |
 
-The demo build of the Ubuntu configurator pins `teton-demo-root-ca.crt` (and
-shows a "DEMO TRUST" banner). A production build must pin a real Teton root
-whose key lives in an offline HSM; CI fails a production build that contains
-this demo CA.
+The `keymaker` package installs `teton-demo-root-ca.crt` as
+`/usr/share/keymaker/teton-demo-root-ca.crt` and uses it as the default trust
+anchor; `keymaker --ca FILE` uses another. The key ships only in the separate,
+demo-only `keymaker-demo-factory` package (`docs/RELEASE.md` §2.1), never in
+`keymaker`. A production deployment pins a real root whose key lives in an
+offline HSM (`docs/SECURITY_MODEL.md` R6).
 
 ## How these were created
 
@@ -27,12 +29,14 @@ openssl req -x509 -new -key teton-demo-root-ca.key -sha256 -days 7300 \
 
 ## Device certificate profile
 
-Issued by `keymaker-factory personalize` on the compute (the key is generated on
-the device and never leaves it):
+Issued by `keymaker factory personalize` on the factory station: from the
+compute's certificate request (`keymaker-compute enroll`, then `--csr`: the key
+is generated on the compute and never leaves it), or, in the demo flow, with a
+key the station generates (`docs/CONFIGURATOR.md` §6):
 
 | Field | Value |
 |---|---|
-| Key | P-256, `/var/lib/keymaker/device.key`, mode 0600 |
+| Key | P-256, `/var/lib/keymaker/identity/device.key` (mode 0600), or a TPM / token key named in `device.key.uri` |
 | Subject | `O=Teton (DEMO), CN=Teton-<ID>, serialNumber=<ID>` (`<ID>` = 6 uppercase hex) |
 | Extensions | `basicConstraints=critical,CA:FALSE`, `keyUsage=critical,digitalSignature`, `extendedKeyUsage=clientAuth` |
 | Validity | 10 years |

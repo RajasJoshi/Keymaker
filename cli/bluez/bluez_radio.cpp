@@ -305,7 +305,7 @@ class BluezConnection final : public Connection {
         }
         agent_registered_ = true;
         // The default agent while this connection is open: a desktop agent
-        // would otherwise ask the technician to confirm (Stage 3 hardware test).
+        // would otherwise ask the technician to confirm.
         (void)call(bus_, loop_, "/org/bluez", "org.bluez.AgentManager1", "RequestDefaultAgent",
                    g_variant_new("(o)", kAgentPath), 5s); // NOLINT(cppcoreguidelines-pro-type-vararg)
         return {};

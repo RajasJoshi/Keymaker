@@ -1,4 +1,4 @@
-# The configurator: `keymaker` (Stages 4 and 5)
+# The configurator: `keymaker`
 
 `keymaker` is the program a technician runs on a laptop or Raspberry Pi to give
 a Teton compute its Wi-Fi network. It is the provisioning-device side of
@@ -9,7 +9,7 @@ design is in ARCHITECTURE.md §2; this document describes how it is built.
 |---|---|---|
 | Provisioning engine | `cli/src/engine.cpp` | one complete job: find, connect, pair, handshake, network, `set_wifi`, signed result, `finish`; reconnect and confirm when the link drops |
 | Message catalogue | `cli/src/catalogue.cpp` | every failure code → the technician's text |
-| Receipts | `cli/src/receipts.cpp` | write, read, verify and export receipts (§4, §9.3, §9.4) |
+| Receipts | `cli/src/receipts.cpp` | write, read, verify and export receipts (§4, §8.3, §8.4) |
 | Radios | `cli/include/keymaker/cli/radio.hpp` | `BluezRadio` (`cli/bluez/`, GDBus) on a real adapter, `SimRadio` on the simulated link |
 | Program | `cli/main.cpp` | the wizard, `--json`, `--loop`, `verify-receipts`, `export-csv`, `factory personalize` |
 | Factory | `core/src/factory.cpp` | a complete identity per compute (certificate issuing needs OpenSSL, so it lives in the core) |
@@ -42,7 +42,7 @@ Scan the setup card, or type ID and code (3F9A2C 12345-67890):
   it gives "this is the device label (ID only): scan the setup card".
 * `--ssid`, `--security`, `--country`, `--hidden` skip the questions they
   answer. Site profiles, which would replace them and the password, are
-  designed but not built (§9.1).
+  designed but not built (§8.1).
 * **Secrets are never arguments or environment variables**: other local users
   can read both through `/proc`. There is no `--label` or `--psk`; the test
   suite checks that they are refused.
@@ -55,12 +55,12 @@ Scan the setup card, or type ID and code (3F9A2C 12345-67890):
 | `--ca FILE` | trust anchor (default the installed demo CA) |
 | `--adapter hciN` | Bluetooth adapter (default the first) |
 | `--sim PORT` | use simulated computes on these localhost ports instead of Bluetooth (tests, demos) |
-| `--loop` | provision one compute after another (§9.2) |
+| `--loop` | provision one compute after another (§8.2) |
 
-Other commands: `keymaker verify-receipts` (§9.3), `keymaker export-csv` (§9.4), `keymaker factory
+Other commands: `keymaker verify-receipts` (§8.3), `keymaker export-csv` (§8.4), `keymaker factory
 personalize` (§6).
 
-On a desktop, **Keymaker** in the applications menu opens the GUI (§10) and
+On a desktop, **Keymaker** in the applications menu opens the GUI (§9) and
 **Keymaker (terminal)** this wizard, both for one compute; their **Several
 computes (batch)** action starts batch mode (RELEASE.md §5).
 
@@ -129,7 +129,7 @@ The engine tests run both cases against the real agent (§6).
 
 `keymaker --json` speaks JSON Lines: one event per line on stdout, one answer
 per line on stdin, every line with `"v":1`. It is how scripts drive the
-configurator and the seam `keymaker-gui` (§10) plugs into.
+configurator and the seam `keymaker-gui` (§9) plugs into.
 
 ```
 → {"v":1,"event":"need_label"}
@@ -204,8 +204,8 @@ as saved. If it cannot be saved, the job still reports the compute online,
 adds `receipt_error` in JSON mode, and exits 1: the compute works, but the
 handover has no proof for it. It contains the signed result body, the signature, the transcript hash
 and the device certificate, base64. That is everything `verify_receipt`
-needs to check it again offline; `keymaker verify-receipts` (§9.3) does
-that for a whole directory, and `keymaker export-csv` (§9.4) turns them into a
+needs to check it again offline; `keymaker verify-receipts` (§8.3) does
+that for a whole directory, and `keymaker export-csv` (§8.4) turns them into a
 handover sheet. A receipt holds no secret.
 
 ## 5. Bluetooth on BlueZ (`cli/bluez/bluez_radio.cpp`)
@@ -232,9 +232,6 @@ handover sheet. A receipt holds no secret.
     provisioned**;
   - it refuses `AuthorizeService`, every PIN and passkey request, and every
     other device.
-  
-  The Stage 3 Python client accepted any device during its session; this
-  closes that gap.
 * **No bond kept:** closing the connection stops notifications, disconnects
   and calls `Adapter1.RemoveDevice` (PROTOCOL §2.5).
 * **Private addresses** (PROTOCOL §2.5, "configurators SHOULD use resolvable
@@ -242,9 +239,9 @@ handover sheet. A receipt holds no secret.
   program: set `Privacy = device` in `/etc/bluetooth/main.conf` on technician
   machines. The `keymaker` package does not change the system's Bluetooth
   configuration, unlike `teton-compute` on a dedicated compute.
-* **Not verified yet:** that the link used LE Secure Connections (PROTOCOL
-  §15). The key type is visible only to root (the kernel's management
-  interface); it stays a Stage 7 item, with the `btmon` evidence.
+* That the link used LE Secure Connections (PROTOCOL §15) is visible only to
+  root (the kernel's management interface); the `btmon` evidence shows it
+  (`docs/EVIDENCE.md` E1).
 
 ## 6. Factory personalization (`keymaker factory personalize`)
 
@@ -284,8 +281,8 @@ never sees a private key (PROVISIONING §1.1). For each compute it writes
   `/var/lib/keymaker/identity/` (owner `keymaker`, 0600; with `--csr`, only
   `device.crt` and `verifier.json`, since the key and ID are already there),
   the device label and the setup card for printing. **Then delete the
-  directory from the station: Keymaker keeps no copy of any code** (owner's
-  decision 2026-11-30, R11). A lost card means re-personalising the compute.
+  directory from the station: Keymaker keeps no copy of any code** (R11). A
+  lost card means re-personalising the compute.
 * On start the compute checks that its key belongs to its certificate, so a
   certificate copied to the wrong compute is caught there.
 * The CA key must match the CA certificate, and the certificate must be a CA;
@@ -296,58 +293,16 @@ never sees a private key (PROVISIONING §1.1). For each compute it writes
 | Test | What |
 |---|---|
 | `tests/unit/test_engine.cpp` (9) | the engine against the **real compute agent** on its own thread behind a simulated radio: happy path with a verifiable receipt (no password or code in it), wrong code, lockout, not found, wrong password then retry, choosing a network, link lost before `finish` (reconnect, `get_result`, `finish`), `bye` lost after commit (success, not confirmed), every catalogue code has text; a given network is reported as seen |
-| `tests/unit/test_factory.cpp` (4) | codes are 10 uniform digits; a personalized identity loads through the compute's `load_identity`, passes `verify_device_cert` for its ID only, and completes a real SPAKE2+ handshake with its own label's code (and not with another); two identities share nothing; bad input refused |
-| `tests/unit/test_receipts.cpp` (10) | receipts: verify offline; any edit detected; checked at `received_at`; CSV quoting (§9.6) |
-| `Cli.EndToEnd` (`tests/cli/run_cli_e2e.py`) | the `keymaker` binary: JSON mode against `keymaker_sim_compute` (wrong password retried, receipt written, **no secret anywhere on stdout or in the receipt**); `factory personalize` with a counter, the sim compute loading that identity, `keymaker --json` provisioning it with the code from `label.txt`; secret-carrying arguments refused; Stage 5 `--loop`, `verify-receipts`, `export-csv` (§9.6) |
-| BlueZ radio | real hardware only: the two-Pi run (§8) |
+| `tests/unit/test_factory.cpp` (6) | codes are 10 uniform digits; a request from `enroll` is signed without the key (R18), bad requests are refused; a personalized identity loads through the compute's `load_identity`, passes `verify_device_cert` for its ID only, and completes a real SPAKE2+ handshake with its own label's code (and not with another); two identities share nothing; bad input refused |
+| `tests/unit/test_receipts.cpp` (13) | receipts: verify offline; any edit detected; checked at `received_at`; CSV quoting; only technical fields (§8.6) |
+| `Cli.EndToEnd` (`tests/cli/run_cli_e2e.py`) | the `keymaker` binary: JSON mode against `keymaker_sim_compute` (wrong password retried, receipt written, **no secret anywhere on stdout or in the receipt**); `factory personalize` with a counter, the sim compute loading that identity, `keymaker --json` provisioning it with the code from `setup-card.txt`; the device label refused; `factory personalize --csr`; secret-carrying arguments refused; `--loop`, `verify-receipts`, `export-csv` (§8.6) |
+| BlueZ radio | real hardware only (`docs/EVIDENCE.md`) |
 
-## 8. Hardware test (two Pis)
+## 8. Batches and receipt audit
 
-On Pi B, with the new `keymaker` package:
-
-```bash
-keymaker                                   # wizard: scan or type the label, pick the network
-keymaker --ssid Shrirang --security wpa3   # network given: only the label and password asked
-```
-
-Check:
-
-1. The wizard reaches "✔ … is online" and saves a receipt; Pi A logs
-   `state provisioned`.
-2. `bluetoothctl devices Paired` is empty on both Pis afterwards.
-3. A wrong code shows "Wrong setup code, N tries left".
-4. After 15 idle minutes on Pi A, `keymaker` reports `not_found` with the
-   setup-window hint; `sudo keymaker-compute open-window` makes it work again.
-5. `--json` from a script behaves like §3.
-6. On a test compute: `keymaker factory personalize` an identity, install it
-   on Pi A (§6), restart `keymaker-compute`, and provision with the new
-   `label.txt`.
-
-### 8.1 Results (2026-11-29)
-
-All checks passed on two Raspberry Pi 5s (Raspberry Pi OS 13), packages from
-CI, WPA3-Personal network. The BlueZ radio worked on its first hardware run.
-
-| Check | Result |
-|---|---|
-| Wizard | scan, pairing, genuine-compute check, network list (signal and security), WPA3 join, `✔ … is online`, receipt saved |
-| Network given (`--ssid --security --country`) | only the label and password asked; a wrong password is reported and retried |
-| Wrong setup code | `✘ Wrong setup code…` (the configurator detects the mismatch from the compute's SPAKE2+ confirmation) |
-| No bond kept | `bluetoothctl devices Paired` empty on both Pis afterwards |
-| Setup window closed | `not_found` with the 15-minute hint; `keymaker-compute open-window` makes it work again |
-| JSON mode | full event sequence, `confirmed: true`, exit 0, no code or password in the events |
-| Factory identity | `factory personalize` output installed on the compute, provisioned with its own `label.txt` |
-| Reboot during the fail-safe | `rolled_back reboot before finish`, connection deleted |
-
-Lesson from the run: the label is typed without echo, so a typo shows up
-only as a refused format or a wrong code (which counts as an attempt). Echoing
-the parsed device ID back would help; not done yet.
-
-## 9. Batches and receipt audit (Stage 5)
-
-Stage 5 adds what a technician needs on a site with many computes: set them
-up one after another, then check the results and hand them over. No bytes on
-the wire change; all of it is in the configurator.
+What a technician needs on a site with many computes: set them up one after
+another, then check the results and hand them over. All of it is in the
+configurator.
 
 | Command | What it does |
 |---|---|
@@ -355,10 +310,9 @@ the wire change; all of it is in the configurator.
 | `keymaker verify-receipts` | re-check every receipt offline with only the CA certificate |
 | `keymaker export-csv` | one CSV row per receipt, verified, with the configurator's timestamp |
 
-### 9.1 Site profiles (designed, not implemented)
+### 8.1 Site profiles (designed, not implemented)
 
-**Owner's decision 2026-11-29: kept out of the code to keep the demo simple
-to test.** The envelope format and its crypto stay in the core
+Kept out of the code to keep the demo simple to test. The envelope format and its crypto stay in the core
 (`core/src/profile.cpp`, PROTOCOL §11, with test vectors and `fuzz_profile`);
 only the configurator side below is not built. When it is added:
 
@@ -380,7 +334,7 @@ only the configurator side below is not built. When it is added:
   is (`network_not_found`, `timeout`, `no_ip`) can still be retried. Failure
   events carry `"from_profile":true`.
 
-### 9.2 Batches: `--loop`
+### 8.2 Batches: `--loop`
 
 ```
 $ keymaker --ssid Wing4-Clinical --security wpa3 --loop
@@ -400,7 +354,7 @@ Done: 11 online, 0 joined without confirmation, 1 failed.
 
 * The trust anchor, the radio and the engine are set up once and reused for
   every compute. The Wi-Fi password is asked for each compute (a site profile
-  would remove that, §9.1).
+  would remove that, §8.1).
 * When the network is given in advance (`--ssid`) and the compute's scan
   shows it, the wizard prints that and its signal (`NetworkSeen`) instead of
   asking which network to join.
@@ -414,7 +368,7 @@ Done: 11 online, 0 joined without confirmation, 1 failed.
   event for a line that is not JSON) and ends the batch with exit 1, so a
   confused script never looks like a clean stop.
 
-### 9.3 Receipt audit: `verify-receipts`
+### 8.3 Receipt audit: `verify-receipts`
 
 ```
 $ keymaker verify-receipts
@@ -464,11 +418,11 @@ held no receipts. `--json` prints one JSON line per receipt instead
 (`file`, `ok`, `device_id`, `ssid`, `ip`, `received_at`, `error`) and a
 final `{"event":"summary",…}` line.
 
-### 9.4 CSV export: `export-csv`
+### 8.4 CSV export: `export-csv`
 
 `keymaker export-csv [--receipts DIR] [--ca FILE] [--out FILE]` writes one
 row per receipt (to stdout by default, or to a new file opened with
-`O_EXCL`). Every row is verified as in §9.3 first, and the result is a
+`O_EXCL`). Every row is verified as in §8.3 first, and the result is a
 column, so a handover sheet never presents an unverified receipt as good.
 
 | Column | From |
@@ -503,7 +457,7 @@ column, so a handover sheet never presents an unverified receipt as good.
   parses (marked `verified=no`), so the sheet still shows what the file
   claims.
 
-### 9.5 JSON mode additions
+### 8.5 JSON mode additions
 
 | Event | Fields |
 |---|---|
@@ -517,48 +471,23 @@ An option that needs a value (`--receipts`, `--ca`, `--adapter`, `--out`,
 `--sim`) is refused with exit 2 when the value is missing; it never falls
 back to the default.
 
-### 9.6 Tests (Stage 5)
+### 8.6 Tests
 
 | Test | What |
 |---|---|
-| `tests/unit/test_receipts.cpp` (12) | a receipt verifies; a changed body, signature, transcript hash, certificate or device ID fails; checked at `received_at`, not now; a foreign CA fails; CSV quoting, escaping and formula neutralising; directory order and unreadable files; same-second receipts both kept, nothing overwritten, no temporary file left; a copied receipt is a duplicate; terminal output escapes control characters |
+| `tests/unit/test_receipts.cpp` (13) | a receipt verifies; a changed body, signature, transcript hash, certificate or device ID fails; checked at `received_at`, not now; a foreign CA fails; CSV quoting, escaping and formula neutralising; directory order and unreadable files; same-second receipts both kept, nothing overwritten, no temporary file left; a copied receipt is a duplicate; terminal output escapes control characters |
 | `tests/unit/test_engine.cpp` | a network given in advance is reported as seen (`NetworkSeen`) |
 | `Cli.EndToEnd` | `--loop --json` provisioning two computes in one run with a summary, `verify-receipts` passing and then failing on an edited and a copied receipt, `export-csv` rows to a file and to stdout, options without values refused, an unexpected JSON answer failing the batch, an unsaved receipt reported, and no password or code on any output |
 | `fuzz_receipt` | receipt files: parse, verify, CSV row; before fuzzing, the reference receipt built from the vectors must verify |
 
-### 9.7 Hardware test (two Pis)
+## 9. The technician GUI: `keymaker-gui`
 
-1. On Pi B: `keymaker --ssid <SSID> --security <wpa2|wpa3> --loop`: label,
-   password, online, "Scan the next setup card". Run `sudo keymaker-compute reset`
-   on Pi A, scan the same label again: online again. Enter → summary, exit 0.
-2. `keymaker verify-receipts` → all `ok`. Change one character in the
-   `body` of a copy of a receipt → that file `FAIL`, exit 1.
-3. `keymaker export-csv --out site.csv`, open it in a spreadsheet: one row
-   per receipt, `verified = yes`.
-
-#### 9.7.1 Results (2026-11-29)
-
-All checks passed on two Raspberry Pi 5s (Raspberry Pi OS 13), packages from
-CI (`debian13`, arm64), WPA3-Personal network, demo identity.
-
-| Check | Result |
-|---|---|
-| `--loop` | label, "The compute can see …" with signal, WPA3 join, receipt, "Scan the next label"; `keymaker-compute reset` on the compute, same label again: online again; Enter → `Done: 2 online, 0 joined without confirmation, 0 failed.`, exit 0 |
-| `verify-receipts` | every receipt `ok`, exit 0, including receipts written by the Stage 4 build |
-| Edited receipt (body changed) | `FAIL zz-edited.json: device signature invalid`, `1 of 4 receipts failed.`, exit 1 |
-| `export-csv` | with the edited receipt: written, `1 not verified`, exit 1; to an existing file: refused (`File exists`); only good receipts: exit 0. Opens in LibreOffice Calc with aligned columns and `verified = no` for the edited row |
-| No bond kept | `bluetoothctl devices Paired` empty on both Pis |
-
-
-## 10. The technician GUI: `keymaker-gui` (Stage 6)
-
-Owner's decision 2026-11-29: a basic GUI ships now (ARCHITECTURE §2.4). It is
-a separate program, `gui/keymaker_gui.py` (Python 3 + GTK 4 through PyGObject),
+A basic GUI (ARCHITECTURE §2.4): a separate program, `gui/keymaker_gui.py` (Python 3 + GTK 4 through PyGObject),
 that runs `keymaker --json` and draws its events. It holds no protocol,
 crypto or Bluetooth code: everything the compute sees comes from the same
 `keymaker` binary as the wizard.
 
-### 10.1 What the technician sees
+### 9.1 What the technician sees
 
 One window, one page at a time (a `Gtk.Stack`), large text, keyboard and
 barcode-scanner friendly:
@@ -576,7 +505,7 @@ Each compute is one `keymaker --json` run in both modes; in batch mode the
 window keeps the tally between runs. `--batch` (or the menu action
 **Several computes (batch)**) starts in batch mode.
 
-### 10.2 How it drives `keymaker`
+### 9.2 How it drives `keymaker`
 
 * `JobDriver` (no GTK) turns event lines into calls on a small UI interface
   (`progress`, `ask_network`, `ask_password`, `ask_retry`, `finished`) and
@@ -604,7 +533,7 @@ window keeps the tally between runs. `--batch` (or the menu action
   python3 gui/keymaker_gui.py            # after cmake --build --preset release
   ```
 
-### 10.3 Packaging and launchers
+### 9.3 Packaging and launchers
 
 * `/usr/bin/keymaker-gui` runs `/usr/share/keymaker/keymaker_gui.py` with
   `python3 -I`.
@@ -622,26 +551,9 @@ window keeps the tally between runs. `--batch` (or the menu action
   simulated compute (one compute with a wrong password then the right one; a
   wrong setup code; batch).
 
-### 10.4 Tests
+### 9.4 Tests
 
 | Test | What |
 |---|---|
 | `Gui.Driver` (`tests/gui/run_gui_driver.py`) | `JobDriver` with a scripted UI against the real `keymaker --json` and `keymaker_sim_compute`: chooses a network, a wrong password then **Try again**, success with a receipt; then a wrong setup code ends in ✘ with the catalogue text. No GTK or display needed, so it runs in CI |
-| GTK window | by hand on a desktop (§10.5); while developing, the installed window is also driven headless (Xvfb) on Debian 13 and Arch, page by page, with screenshots |
-
-### 10.5 Hardware test (Pi B with desktop, or the Arch laptop)
-
-1. Install the `keymaker` package (`.deb` on the Pi, `makepkg -si` on Arch);
-   **Keymaker** appears in the menu.
-2. Open it (**One compute** is selected), leave the network empty, scan or
-   type the demo label, Enter. Pick the network, type the password: ✔ with
-   the IP and receipt path, and only **Close**.
-3. `sudo keymaker-compute reset` on Pi A. Open **Several computes (batch)**
-   (menu action, or the switch). Same label, a wrong password → "rejected"
-   text → Try again with the right one → ✔, **Next compute** and **Done**,
-   tally 1 online. Reset Pi A again, **Next compute**, same label → tally
-   2 online.
-4. One compute mode, a wrong setup code → ✘ "Wrong setup code…", **Try
-   again** and **Close**.
-5. **Keymaker (terminal)** opens the wizard for one compute; its batch
-   action runs `--loop`.
+| GTK window | by hand on a desktop |

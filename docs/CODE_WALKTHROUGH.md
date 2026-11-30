@@ -30,6 +30,20 @@ Code snippets are copied from the source and shortened where marked `…`.
 18. [How to change things safely](#18-how-to-change-things-safely)
 19. [Known limits](#19-known-limits)
 20. [The compute agent (Stage 3)](#20-the-compute-agent-stage-3)
+21. [The configurator (Stage 4)](#21-the-configurator-stage-4)
+22. [Batches and receipt audit (Stage 5)](#22-batches-and-receipt-audit-stage-5)
+23. [GUI, packaging and releases (Stage 6)](#23-gui-packaging-and-releases-stage-6)
+24. [Risk-register fixes (2026-11-30)](#24-risk-register-fixes-2026-11-30)
+25. [Stage 7: evidence](#25-stage-7-evidence)
+26. [The configurator in detail](#26-the-configurator-in-detail)
+27. [The compute daemon in detail](#27-the-compute-daemon-in-detail)
+28. [Packaging, CI and releases in detail](#28-packaging-ci-and-releases-in-detail)
+29. [Security model, evidence and compliance in brief](#29-security-model-evidence-and-compliance-in-brief)
+30. [Decisions and their reasons](#30-decisions-and-their-reasons)
+31. [History: what changed and why](#31-history-what-changed-and-why)
+32. [What the hardware tests found](#32-what-the-hardware-tests-found)
+33. [Explaining it: likely questions](#33-explaining-it-likely-questions)
+34. [Alternatives, zero trust and brute force](#34-alternatives-zero-trust-and-brute-force)
 
 ---
 
@@ -40,13 +54,15 @@ core/   keymaker_core   protocol + security logic. No radio, no files, no socket
 link/   keymaker_link   moves bytes: transport interface + simulated BLE over localhost TCP
 compute/ keymaker_compute + keymaker-compute: the compute agent (Stage 3, section 20)
 cli/    keymaker_cli + keymaker: the configurator (Stage 4, section 21)
-tests/  GoogleTest suite (102 tests) + independent Python reference (tests/vectors/)
+gui/    keymaker-gui: GTK 4 technician GUI over keymaker --json (Python, section 23)
+tests/  GoogleTest suite (122 tests + 2 on D-Bus) + Python harnesses + independent reference (tests/vectors/)
 fuzz/   9 libFuzzer targets + seed generator + smoke runner
 cmake/  warnings, hardening, sanitizers, clang-tidy wiring
 ```
 
-About 7,300 lines in total: 4,300 in `core/`, 650 in `link/`, 1,300 in tests,
-530 in fuzz harnesses, 550 of Python.
+About 18,600 lines in total (2026-11-30): 4,900 in `core/`, 650 in `link/`,
+3,800 in `compute/`, 2,900 in `cli/`, 560 in `gui/`, 5,100 in tests, 720 in
+fuzz harnesses.
 
 ### Sans-IO: the one design decision everything follows from
 
@@ -1242,7 +1258,7 @@ for every test. For the vector device it reads the record from
 checks the two agree). Each GoogleTest case runs in its own process, so this
 saves one derivation per test.
 
-### 14.3 `test_session.cpp`: the attack tests (35)
+### 14.3 `test_session.cpp`: the attack tests (36)
 
 The `Air` helper sends each message through `chunk::split` at MTU 23 and keeps
 every chunk, so tests can both run the protocol and ask "did this ever cross
@@ -1281,7 +1297,7 @@ What is covered, grouped:
   credential rules, labels and codes, site profiles, errors never echo input,
   duplicate keys and deep nesting rejected.
 
-### 14.4 `test_spake2plus.cpp` (7)
+### 14.4 `test_spake2plus.cpp` (8)
 
 The RFC 9383 vector; the RFC 7914 scrypt vector; random runs agree and a one-digit-different code does not;
 the record is bound to the device ID; hostile shares (off-curve, compressed,
@@ -1289,7 +1305,7 @@ all-zero, empty, `0xFF…`) are rejected on both sides; shares equal to `w0·M` 
 `w0·N` are rejected (identity check); scalars ≥ n and records with an identity
 L are refused.
 
-### 14.5 `test_vectors.cpp` (11)
+### 14.5 `test_vectors.cpp` (12)
 
 Byte-for-byte comparison with the Python reference. The last test,
 `StateMachinesReproduceWireBytes`, drives the *real* sessions with the fixed
@@ -1307,6 +1323,30 @@ record, but never the password. The second test points the configurator at a
 compute with a rogue certificate and checks that only M1 was ever sent.
 
 ---
+
+### 14.7 Every other test, and the harnesses
+
+| File / ctest | Count | What it proves |
+|---|---|---|
+| `test_base64.cpp` | 2 | strict, canonical base64 only |
+| `test_compute.cpp` | 26 | the agent core (`compute::Agent`) driven by a real `ConfiguratorSession` through real chunking, with BlueZ and NetworkManager played by the test (`Bench`): lifecycle, one session at a time, timers, setup window, commit on `finish`, rollback after the fail-safe and after a reboot, `get_result`, offline and back, reset keeps the attempt counter, damaged state file, and **no secret in any journal line, published status or the state file over a whole session** |
+| `test_compute_files.cpp` | 8 | atomic writes with exact modes, counter and state files fail closed when damaged, identity loading (key readable by others refused, key loaded through an OpenSSL store URI, a key not matching the certificate refused) |
+| `test_engine.cpp` | 9 | the configurator engine against the real agent on its own thread behind the simulated radio: happy path with a verifiable receipt, wrong code, lockout, not found, wrong password then retry, choosing a network, a lost link confirmed with `get_result`, a lost `bye`, every failure code has catalogue text |
+| `test_receipts.cpp` | 13 | receipts verify offline, any edit is caught, checked at `received_at`, foreign CA fails, a signed failure is not a receipt, malformed files, CSV quoting and formula defusing, UTC times, name order, never overwrite, copied receipts are duplicates, no terminal escapes, only technical fields |
+| `test_factory.cpp` | 6 | codes are 10 uniform digits; a personalized identity loads, verifies for its ID only and completes a handshake; two identities share nothing; bad input refused; a certificate request from `enroll` is signed without the key; bad requests refused |
+| `test_status_service.cpp` (ctest `ComputeDbus.StatusService`) | 2 | on a private bus under `dbus-run-session`: properties, the state file's mode, `Reset()` / `OpenSetupWindow()` refused for a normal user and allowed for root |
+| `Compute.PythonConfiguratorOverSim` | — | `tests/hw/run_sim_e2e.py` runs the Python test client (`tests/hw/provision.py`, on the Python reference) against the real agent in `tests/sim/sim_compute.cpp`: a second, independent configurator agrees with the C++ compute |
+| `Cli.EndToEnd` | — | `tests/cli/run_cli_e2e.py`: the real `keymaker` binary against `keymaker_sim_compute`: JSON mode with no secret in events or receipts, `factory personalize` (counter and `--csr`), the device label refused, secret-carrying arguments refused, `--loop`, `verify-receipts` and `export-csv` (edited and copied receipts, never overwriting), batch edge cases |
+| `Gui.Driver` | — | `tests/gui/run_gui_driver.py`: the GUI's `JobDriver` (no GTK) with a scripted UI against the real `keymaker --json`: network choice, wrong password then Try again, wrong code, unsaved receipt, keymaker dying early, no secret on the command line |
+
+`tests/sim/sim_compute.cpp` is a whole compute in one process: the real
+`compute::Agent` and identity (the demo one, or `--identity DIR`) on the
+simulated link, with a fake NetworkManager that accepts the password from
+`KEYMAKER_SIM_PSK`. It prints `PORT n` and exits 0 once provisioned. It is
+what `keymaker --sim PORT` and `keymaker-gui --sim PORT` talk to.
+
+Totals: 122 GoogleTest tests in `keymaker_tests`, 2 in `keymaker_dbus_tests`,
+3 Python harnesses: 126 ctest entries (TSan skips the D-Bus one).
 
 ## 15. Fuzzing
 
@@ -1416,19 +1456,28 @@ file. Each check must be able to fail:
 
 ### 16.4 clang-tidy
 
-`.clang-tidy` enables 419 checks (bugprone, cert, core guidelines, analyzer,
-concurrency, misc, modernize, performance, portability, readability), all
-errors. Disabled checks are listed with the reason next to each. CMake passes
+`.clang-tidy` enables whole check groups (bugprone, cert, core guidelines,
+analyzer, concurrency, misc, modernize, performance, portability, readability),
+every finding an error. Disabled checks are listed with the reason next to each. CMake passes
 the file explicitly (`--config-file`) so no other `.clang-tidy` can be picked up.
 
 ### 16.5 CI (`.github/workflows/ci.yml`)
 
-On pushes to `main`, `dev` and `stage*` branches, on `stage-*` / `v*` tags,
-on pull requests, and when started by hand (`workflow_dispatch`, offered by
-GitHub only once the workflow is on the default branch). Ubuntu 24.04: reference vectors, clang-format,
-`asan-ubsan` on amd64 and arm64, `tsan`, `release` on both architectures with
-the hardening check, clang-tidy, a 60 s fuzz run per target, and a check that
-the air captures contain neither the demo password nor the setup code.
+Runs on pushes to `main`, `dev` and `stage*` branches, on pull requests, by
+hand (`workflow_dispatch`), and as a reusable workflow called by the release
+(`workflow_call`). Jobs (full list and the release and CodeQL workflows in
+§28.6):
+
+| Job | What |
+|---|---|
+| `vectors` | `openssl verify` on the demo certificates, `generate.py --check` |
+| `format` | clang-format 19 `--Werror` on every C++ file |
+| `build-test` | matrix: `asan-ubsan` (amd64, arm64), `tsan` (amd64), `release` (amd64, arm64); `release` also runs the hardening check and the air-capture grep |
+| `python-lint` | `ruff check .` with `ruff.toml` |
+| `tidy` | clang-tidy 19 over everything that ships, findings are errors |
+| `fuzz` | every fuzz target for 60 s |
+| `compute-deb` | the three `.deb` packages in Ubuntu 24.04 and Debian 13 containers, amd64 and arm64, with content checks and validated SPDX 3.0.1 SBOMs |
+| `arch-package` | `makepkg` in an Arch container (all tests), install, hardening check, SBOM |
 
 CI covers the oldest supported toolchain (Clang 19, OpenSSL 3.0); the Arch
 build covers the newest (Clang 23, OpenSSL 4.1).
@@ -1511,19 +1560,26 @@ These are documented in `docs/PROTOCOL.md` §14 and are intentional for the demo
 * **Demo keys are public.** The CA private key is in the repository. SPAKE2+
   means this alone cannot be used to steal Wi-Fi credentials, but it does let
   anyone mint certificates.
-* **Software device keys.** The device key and SPAKE2+ record are files.
-  Someone with root on a compute can copy them, impersonate that compute, and
-  recover its code by brute force (about 10^13 SHA-256 operations: feasible on
-  GPUs, per device). Production should use a TPM or secure element.
-* **Label holders can provision.** Anyone holding a compute's label can point
-  it at a network of their choice. Authorising technicians (tickets, roles) is
-  out of scope for v1.
+* **Software device keys by default.** The device key and SPAKE2+ record are
+  files. Someone with root on a compute (or its SD card) can copy them,
+  impersonate that compute, and recover its code by brute force (one 128 MiB
+  scrypt run per guess, 10^10 codes: about a month of one high-end GPU, per
+  device). The key can live in a TPM or token (`device.key.uri`, §24); the
+  record and the storage still need platform protection (R5, R19).
+* **Setup-card holders can provision.** Whoever holds a compute's setup card
+  can point it at a network of their choice. Technician certificates as a
+  second factor are designed (PROTOCOL §16), not built.
+* **Shared Wi-Fi password.** On a WPA-Personal network every compute holds the
+  same password; the network must be isolated (COMPUTE.md §5.6). 802.1X
+  EAP-TLS is designed (PROTOCOL §17), not built.
+* **Site profiles are not in the configurator.** The format and crypto are in
+  the core and tested; the CLI side is designed only (CONFIGURATOR §8.1).
 * **No FIPS 140-3.** SPAKE2+ is not a NIST-approved scheme; this was a
   deliberate trade-off for mutual code authentication.
 * **The simulated link is not BLE.** It reproduces chunking and MTU limits, not
   radio behaviour (pairing, link encryption, connection parameters,
-  disconnects mid-write). Stage 3 replaces it with BlueZ on real hardware,
-  where the mandatory LE Secure Connections link encryption is verified.
+  disconnects mid-write). Those are exercised only with BlueZ on real hardware
+  (the evidence procedure, §29.3).
 * **Copies of secrets inside nlohmann::json.** Keymaker wipes every buffer it
   owns, but the JSON library makes a few copies it cannot reach: the parser's
   token buffer (the password while `set_wifi` or a site profile is parsed),
@@ -1654,7 +1710,7 @@ bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) overri
   `on_connectivity(true)` moves back.
 * **Reset** ends any session, asks for Keymaker's connection (and a pending
   one) to be deleted, clears the state, keeps the attempt counter (COMPUTE.md
-  §14 Q5) and opens the setup window: Bluetooth and advertising back on.
+  Q5 in §30) and opens the setup window: Bluetooth and advertising back on.
 * **Start** fails if the state file is damaged: the daemon exits instead of
   guessing "unprovisioned" and advertising on a provisioned compute.
 
@@ -1742,13 +1798,14 @@ the `keymaker` / `keymaker-admin` groups read the status and reset. A
 `bluetooth.service` drop-in starts bluetoothd with Keymaker's own config
 (Secure Connections on, LE only, no MIDI plugin, 16-byte keys) instead of editing the bluez
 package's file. `ConditionPathExists` keeps the service from starting (and
-restart-looping) before an identity is installed. CPack builds two packages
-from one tree, as two install components: `teton-compute` (all of the above,
-plus a common demo identity that `postinst` copies into
-`/var/lib/keymaker/identity/` when none is there) and `keymaker` (architecture
-`all`: the Python test configurator as `keymaker-provision`, with the Python
-reference and the demo CA). `scripts/make-sbom.py` writes an SPDX SBOM for
-each `.deb` from the build host's package versions.
+restart-looping) before an identity is installed. CPack builds three packages
+from one tree, as install components: `teton-compute` (all of the above, plus
+a common demo identity that `postinst` copies into `/var/lib/keymaker/identity/`
+when none is there), `keymaker` (per distribution and architecture: the CLI,
+the GUI, the menu entries, the Python test configurator `keymaker-provision`,
+the Python reference and the demo CA certificate) and `keymaker-demo-factory`
+(the demo CA key, lab only). `scripts/make-sbom.py` writes an SPDX 3.0.1 SBOM
+for each package from the build host's package versions. Details in §28.
 
 ### 20.6 What only the Pis can show
 
@@ -1758,10 +1815,10 @@ test client against the real agent: `tests/sim/sim_compute.cpp` drives
 `compute::Agent` over the simulated link with a fake NetworkManager, and the
 `Compute.PythonConfiguratorOverSim` ctest has `tests/hw/provision.py --sim`
 provision it (wrong password, then right, signed results verified). So the
-Python client is known to agree with the agent before the Pis are involved. COMPUTE.md §12.1 is the test
+Python client is known to agree with the agent before the Pis are involved. EVIDENCE.md §3 (§32 here has the results) is the test
 procedure; the points it must settle are: SAE on a WPA2/WPA3 network through
 a `wpa-psk` profile, the busy behaviour against a second real central, and
-the reset. Bonding (§14 Q4) is settled: the first Pi run showed Linux refuses
+the reset. Bonding (Q4 in §30) is settled: the first Pi run showed Linux refuses
 pairing from a configurator that asks to bond while the compute is not
 bondable, so `Bluez::set_powered` now makes the adapter bondable (no
 timeout), `remove_devices()` deletes paired devices at startup, and
@@ -1811,9 +1868,9 @@ Full design: `docs/CONFIGURATOR.md`. The parts, in the order a job uses them:
 
 ## 22. Batches and receipt audit (Stage 5)
 
-Full design: `docs/CONFIGURATOR.md` §9. Nothing on the wire changed; all of it
+Full design: `docs/CONFIGURATOR.md` §8. Nothing on the wire changed; all of it
 is configurator code over the core's existing receipt verification. Site
-profiles are designed (CONFIGURATOR §9.1) but left out of the code to keep the
+profiles are designed (CONFIGURATOR §8.1) but left out of the code to keep the
 demo simple.
 
 * **Engine** (`cli/src/engine.cpp`): `pick_network` emits `NetworkSeen` when
@@ -1823,9 +1880,14 @@ demo simple.
   are created once; `next_label` and `report_outcome` run per compute, and
   `make_job` builds each job from the options. A failure is shown and the
   batch goes on; the summary decides the exit code.
-* **Files**: `write_new_file` (`O_EXCL | O_NOFOLLOW`, then `fsync`) writes
-  receipts and CSV exports, so neither ever replaces an existing file or
-  follows a planted symlink.
+* **Files**: `write_new_file` writes receipts and CSV exports safely:
+  `write_temp` creates a hidden temporary file next to the target (`O_EXCL |
+  O_NOFOLLOW`), writes, `fsync`s and closes it; `publish` gives it its name with
+  `renameat2(RENAME_NOREPLACE)` (falling back to `link()` + `unlink()` where the
+  file system lacks it), so an existing file is never replaced and a reader
+  never sees a half-written one; `sync_dir` then `fsync`s the directory so the
+  new name survives a power cut. Two receipts in the same second get `-2`,
+  `-3`, … suffixes.
 * **Receipts** (`cli/src/receipts.cpp`): `parse_receipt` decodes the file;
   `check_receipt` calls the core's `configurator::verify_receipt` at the
   receipt's `received_at` (a receipt records the past, so it must outlive its
@@ -1840,7 +1902,7 @@ demo simple.
 
 ## 23. GUI, packaging and releases (Stage 6)
 
-Full design: `docs/CONFIGURATOR.md` §10 (GUI) and `docs/RELEASE.md`
+Full design: `docs/CONFIGURATOR.md` §9 (GUI) and `docs/RELEASE.md`
 (packages, releases, Arch).
 
 * **`gui/keymaker_gui.py`** is two layers. `JobDriver` (plain Python, no GTK)
@@ -1873,7 +1935,7 @@ Full design: `docs/CONFIGURATOR.md` §10 (GUI) and `docs/RELEASE.md`
   only a `vX.Y.Z` tag equal to the CMake version and the `PKGBUILD` `pkgver`;
   `ci.yml` runs as a reusable workflow; `publish` counts the files (12 `.deb`
   including `keymaker-demo-factory`, 1 Arch, 13 SBOMs), writes `SHA256SUMS` and attests every file with Sigstore
-  build provenance. The owner adds the draft-release step (RELEASE.md §1.1).
+  build provenance. The last step, written by the owner, drafts the GitHub Release (RELEASE.md §1.1).
 * **SBOMs** (`scripts/make-sbom.py`, SPDX 3.0.1 JSON-LD since 2026-11-30: one
   `CreationInfo`, an `SpdxDocument` holding a build `software_Sbom`, `dependsOn`
   as `LifecycleScopedRelationship` with scope runtime or build,
@@ -1929,3 +1991,635 @@ designed only (R17), and codes never kept (R11). The rest followed the register.
   (G6); `Receipts.ResultsAndExportsCarryOnlyTechnicalFields` (R20) fails when
   a result field or CSV column is added without review.
 * **Wording.** The `not_found` message no longer suggests a setup button (R4).
+
+## 25. Stage 7: evidence
+
+* `Compute.NoSecretReachesTheJournalTheStatusServiceOrTheStateFile` drives one
+  whole session through the agent (a wrong password, a retry, `finish`) and
+  searches every `Log` action (the journal), every `Publish` snapshot rendered
+  as the D-Bus status JSON, and the persisted state file for the passwords and
+  the code, as text and hex. The bench records `Log` and `Publish` actions.
+* The hardware evidence is captured by hand with standard tools
+  (`docs/EVIDENCE.md` §3). Capture and checker scripts were written, then kept
+  out of the code on the owner's decision (2026-11-30); their design is in
+  `docs/EVIDENCE.md` §4.
+
+---
+
+## 26. The configurator in detail
+
+### 26.1 Commands, options, exit codes
+
+| Command | Does |
+|---|---|
+| `keymaker` | wizard for one compute: card, network, password, result |
+| `keymaker --loop` | one compute after another; Enter (or `stop` in JSON mode) ends the batch with a summary |
+| `keymaker --json` | the same, as JSON Lines on stdin/stdout (§26.4) |
+| `keymaker verify-receipts [--receipts DIR] [--ca FILE] [--json]` | re-checks every receipt offline |
+| `keymaker export-csv [--receipts DIR] [--ca FILE] [--out FILE]` | one verified CSV row per receipt |
+| `keymaker factory personalize --ca-cert F --ca-key F (--csr F \| --device-id ID \| --counter F) [--out DIR] [--validity-days N]` | a compute identity (§26.7) |
+
+Options for a job: `--ssid`, `--security wpa2|wpa3|wpa2/wpa3|open`, `--country`,
+`--hidden`, `--receipts DIR`, `--ca FILE`, `--adapter hciN`, `--sim PORT`
+(repeatable). Text options without a value are a usage error (`kTextOptions`
+and `set_text_option` keep `main_impl` under the complexity limit). There is
+deliberately no `--label` or `--psk`: anything on the command line is
+readable by other users through `/proc`.
+
+Exit codes: **0** online and confirmed, **1** failed (or online without a saved
+receipt), **2** usage, **3** joined but not confirmed. In a batch the summary
+decides: any failure makes it 1.
+
+### 26.2 Reading the setup card
+
+`read_secret_line` turns terminal echo off (`termios`), reads one line into
+wiped memory and restores the terminal. `parse_label_input` accepts the card's
+QR text `TETON:1;ID=3F9A2C;CODE=4821390756;` (what a USB barcode scanner
+types) or `3F9A2C 48213-90756` typed by hand. `Label::parse` (core) is strict:
+6 uppercase hex characters, exactly 10 digits with optional dashes or spaces;
+an ID-only string (`TETON:1;ID=3F9A2C;`, the label on the compute) gets
+"this is the device label (ID only): scan the setup card".
+
+### 26.3 The wizard
+
+`WizardUi` prints progress lines for each engine event, lists the networks
+the compute sees with a signal word (strong / good / fair / weak) and its
+security, asks for the password without echo, and after a Wi-Fi failure asks
+"Try again?". A failure prints the catalogue text (§26.5) with ✘.
+
+### 26.4 JSON mode, exactly
+
+Every line keymaker writes is one JSON object with `"v":1` and an `event`.
+Every line it reads is one JSON object with `"v":1` and an `answer`. Secrets
+travel only inside answers, and keymaker wipes the line and the parsed copy.
+
+| keymaker writes (`event`) | Fields | Then expects |
+|---|---|---|
+| `need_label` | — | `{"answer":"label","label":"TETON:1;…"}` or `{"answer":"stop"}` (with `--loop`) |
+| `scanning`, `found` | `device_id`, `rssi` | — |
+| `authenticating`, `authenticated` | `device_id` | — |
+| `network_seen` | `ssid`, `signal` (a network given in advance is in the scan) | — |
+| `choose_network` | `networks`: `[{ssid, signal, security}]` | `{"answer":"network","ssid":"…"}` |
+| `need_password` | `ssid` | `{"answer":"password","psk":"…"}` |
+| `connecting` | `ssid` | — |
+| `wifi_failed`, then `need_retry` | `code`, `message`, `ssid` | `{"answer":"retry","retry":true|false}` |
+| `reconnecting` | — (the link dropped before `bye`) | — |
+| `succeeded` | `device_id`, `ssid`, `ip`, `confirmed`, `receipt` (path) or `receipt_error` | — |
+| `failed` | `code`, `message`, optional `attempts_left`, `retry_after`, `ssid` | — |
+| `summary` (with `--loop`) | `online`, `unconfirmed`, `no_receipt`, `failed` | — |
+| `error` | `message` (a line that is not one JSON object) | — |
+
+`verify-receipts --json` writes one object per receipt and a final
+`{"event":"summary","checked":N,"failed":M}`.
+
+An answer that does not fit (`invalid_answer`) or a card that does not parse
+(`invalid_label`) fails that job, and in a batch fails the batch. The GUI
+(§23) is nothing but a client of this protocol.
+
+### 26.5 The message catalogue
+
+`cli/src/catalogue.cpp` is one table, code → text, with `{id}`, `{ssid}`,
+`{left}` (tries left) and `{minutes}` filled in by `message()`. Codes:
+`not_found` (with the setup-window hint and `keymaker-compute open-window`,
+never a button), `connect_failed`, `busy`, `auth_failed`, `locked_out`,
+`wrong_device`, `not_genuine`, `version`, `link_lost`, `protocol`,
+`network_not_found`, `wrong_password`, `invalid_credentials`, `no_ip`,
+`timeout`, `unsupported_security`, `device_error`, `rolled_back`,
+`unconfirmed`, `no_result`, `cancelled`. A test checks every code has text,
+no placeholder is left, and every reason a compute can sign has an entry.
+
+### 26.6 Where receipts go, and the path rule
+
+`default_receipts_dir()` is `$XDG_DATA_HOME/keymaker/receipts` **only when
+`XDG_DATA_HOME` is an absolute path with no `..` component** (the XDG Base
+Directory spec says to ignore a relative one), else
+`<home>/.local/share/keymaker/receipts`, where `<home>` comes from the
+password database (`getpwuid_r(getuid())`), not from `$HOME`. This answered a
+CodeQL `cpp/path-injection` alert: the environment no longer feeds file paths
+unchecked. (It was never exploitable: keymaker is not setuid, so whoever sets
+the variables already is the user.)
+
+A receipt is `<ID>-<unix time>.json`: the signed result body, the signature,
+the transcript hash, the device certificate (base64) and `received_at`. It is
+everything `verify_receipt` needs offline; no secret is in it.
+
+### 26.7 The factory command
+
+`allocate_id` takes the next ID from a counter file under an exclusive
+`flock`, so two stations never hand out the same ID. With `--csr`,
+`factory::personalize_request` checks the request's self-signature (proof the
+compute holds the key), that the key is P-256 and that `serialNumber` is a
+valid ID, then issues the certificate; the station never sees a key. Without
+it, `factory::personalize` generates the key too (demo flow). Either way
+`write_identity` writes `device-id`, `device.crt`, `verifier.json`,
+`device-label.txt` (ID only), `setup-card.txt` (the code, 0600) and, in the
+demo flow, `device.key`. The code never goes to stdout, and the station is
+told to delete the directory once both are printed.
+
+### 26.8 The BlueZ central (`cli/bluez/bluez_radio.cpp`)
+
+A private system-bus connection and its own `GMainContext` (`Loop`), so
+keymaker's calls never mix with anything else. `find()` sets a discovery
+filter on the Keymaker service UUID, starts discovery and waits for a device named `Teton-<ID>` with an
+RSSI (a cached, silent device has none, so it is not "found"). `connect()`
+connects, registers keymaker's own `Agent1` (`NoInputNoOutput`) as the default
+agent for the duration (a desktop agent would otherwise ask the technician to
+confirm), calls `Pair`, `StartNotify` on TX, and reads INFO; every call is
+asynchronous because bluetoothd calls back into the agent during `Pair`. The
+agent accepts Just Works only for that one device. Closing stops
+notifications, disconnects and calls `Adapter1.RemoveDevice`, so no bond is
+kept on the technician's side either.
+
+---
+
+## 27. The compute daemon in detail
+
+### 27.1 Wiring
+
+`compute/glib/main.cpp` builds the pieces in this order: read
+`/etc/keymaker/compute.conf` (`retry_window_hours`, `setup_window_minutes`,
+`adapter`, `wifi_interface`), find the state and runtime directories, load
+the identity (a failure stops the daemon), create the `Agent`, connect to the
+system bus, create the status service **first** (so a refused bus name stops
+startup before anything is registered with bluetoothd), then BlueZ and
+NetworkManager, then `agent.start()`.
+
+`Daemon` implements `BluezEvents`, `NmEvents` and `StatusEvents`. Every event
+becomes one call on the agent; every call returns `Actions`, which `run()`
+performs in order and then re-arms one GLib timer at the agent's next
+deadline:
+
+| Action | Performed by |
+|---|---|
+| `Notify` | `Bluez::notify` (a TX notification) |
+| `Disconnect` | `Bluez::disconnect`, **500 ms later**, so queued notifications (`bye`, `locked_out`) arrive first |
+| `SetAdvertising`, `SetBluetooth` | `Bluez::set_advertising`, `Bluez::set_powered` |
+| `RequestScan`, `ApplyWifi`, `CancelWifi`, `DeleteWifi` | `Nm` |
+| `SetCountry` | `set_regulatory_domain` (§27.5) |
+| `Publish` | `StatusService::publish` |
+| `Log` | `glib::log` → journal |
+
+### 27.2 Timers and persistent state
+
+`next_deadline_ms()` is the earliest of: handshake (30 s, until
+authenticated), idle (120 s since the last write), session (10 min), the
+Wi-Fi attempt (45 s), the pending result's fail-safe (5 min), the setup
+window (15 min), and in `provisioned` the retry window (24 h without
+Keymaker's connection → `offline`). Time comes from `CLOCK_BOOTTIME`, which
+keeps counting during suspend and cannot be set.
+
+`state.json` holds `state`, `connection_uuid`, `country`, `pending_uuid` and
+`last_result`. `start()` refuses a damaged file (no guessing, no
+advertising); with `pending_uuid` set it deletes that connection
+(`rolled_back reboot before finish`); in `provisioned` it re-applies the
+country and keeps Bluetooth off.
+
+### 27.3 The status service and who may do what
+
+`com.example.Keymaker1` at `/com/example/Keymaker1`: properties `State`,
+`DeviceId`, `SessionActive`, `SetupWindowOpen`, `LastResult` (a dictionary of
+the signed result's fields), `Version`; methods `Reset()` and
+`OpenSetupWindow()`. Two layers guard the methods:
+
+1. The D-Bus policy (`packaging/compute/com.example.Keymaker1.conf`): user
+   `keymaker` owns the name; root may call anything; group `keymaker` may read
+   properties; group `keymaker-admin` may read and call the two methods;
+   everyone else is refused by the bus ("AccessDenied").
+2. `may_reset()` asks the bus for the caller's Unix user ID and allows only
+   root or a member of `keymaker-admin` (`getgrouplist`), whatever the policy
+   let through.
+
+`publish()` emits `PropertiesChanged`, rewrites `/run/keymaker/state.json`
+(0640) and, on becoming provisioned, starts `keymaker-provisioned.target`
+through systemd's D-Bus API (polkit allows exactly that unit).
+
+### 27.4 Commands
+
+`keymaker-compute run` (the daemon), `status`, `reset`, `open-window` (D-Bus
+clients), `enroll` (§27.6), `--version`. When the bus refuses a client
+command, it prints "not allowed: run it with sudo, or add your user to the
+keymaker (or keymaker-admin) group" instead of the raw D-Bus error. The state
+and runtime directories come from systemd (`STATE_DIRECTORY`,
+`RUNTIME_DIRECTORY`) and are used only when absolute without `..`; otherwise
+`/var/lib/keymaker` and `/run/keymaker`, with a `config_error` journal entry.
+
+### 27.5 NetworkManager and the regulatory domain
+
+* **Scan:** `request_scan`, then wait for the device's `last-scan` property to
+  change (bounded). `security_of()` maps access-point flags: 802.1X →
+  `enterprise`, SAE and PSK → `wpa2/wpa3`, SAE → `wpa3`, PSK → `wpa2`, privacy
+  without WPA → `wep`, else `open`. The agent then drops hidden networks and
+  other `Teton-*` devices, sorts by signal and keeps 40.
+* **Join:** one system connection "Keymaker Wi-Fi" (`autoconnect`, the
+  password with `psk-flags = 0`, so NetworkManager stores it itself in its
+  root-only file); `wpa3` → `sae`, `wpa2` and `wpa2/wpa3` → `wpa-psk`
+  (NetworkManager adds SAE itself where the driver supports it).
+* **Result:** `ACTIVATED` → read the IPv4 address and router, then one ICMP
+  echo to the router through an unprivileged ICMP datagram socket on a GLib
+  worker thread (`GTask`), so the main loop never blocks. `FAILED` maps the
+  state reason: no secrets / supplicant disconnect → `wrong_password`, SSID
+  not found → `network_not_found`, DHCP / IP failures → `no_ip`, supplicant
+  timeout → `timeout`, anything else → `device_error`. A failed attempt's
+  connection is deleted. A `generation` counter makes callbacks from an
+  earlier attempt harmless.
+* **Offline:** after provisioning, `watch(uuid)` reports Keymaker's connection
+  up or down; down for the retry window means `offline`, up again means
+  `provisioned`.
+* **Country:** `regdomain.cpp` sends one generic-netlink
+  `NL80211_CMD_REQ_SET_REG` (resolving the `nl80211` family first), built
+  with `std::bit_cast` into a byte vector. It needs `CAP_NET_ADMIN`, the
+  service's only capability.
+
+### 27.6 Enroll, key URIs, the audit
+
+* `compute::enroll()` (in the library, so tests reach it) refuses a directory
+  that already holds an identity, makes a P-256 key (or loads one by URI),
+  builds the certificate request with `factory::certificate_request`, writes
+  `device.key` or `device.key.uri` and `device-id`, and returns the request.
+  `keymaker-compute enroll` wraps it and, as root, gives the files to user
+  `keymaker`.
+* `crypto::EcKey::from_store_uri()` opens any OpenSSL store URI
+  (`OSSL_STORE`) with `UI_null()`, so a key that needs a PIN fails instead of
+  prompting: `handle:0x81000001` with tpm2-openssl, `pkcs11:…` with
+  pkcs11-provider, `file:/path` in tests. `load_identity` uses
+  `device.key.uri` when there is no `device.key`.
+  `DeviceIdentity::from_key` refuses a key that is not the certificate's
+  (`EVP_PKEY_eq`), so a certificate on the wrong compute stops the agent at
+  start.
+* `keymaker-compute-audit` (bash, read-only) reports ok / WARN / RISK: key as
+  a file vs in a provider, identity permissions, the demo identity, TPM
+  present, `/var/lib/keymaker` on an encrypted device, serial console or
+  login, Raspberry Pi boot order and signed boot, SSH password login, a shared
+  Wi-Fi password. Exit 1 on any RISK.
+
+---
+
+## 28. Packaging, CI and releases in detail
+
+### 28.1 The packages
+
+| Package | Built for | Contents |
+|---|---|---|
+| `teton-compute` | Ubuntu 24.04 and Debian 13, amd64 and arm64 | `keymaker-compute`, `keymaker-compute-audit`, the service and `keymaker-provisioned.target`, sysusers entry, D-Bus policy, polkit rule, `bluetooth.service` drop-in and `bluetooth-main.conf`, `/etc/keymaker/compute.conf` (conffile), the demo identity, `COMPUTE.md` |
+| `keymaker` | same four, plus Arch x86_64 | `keymaker`, `keymaker-gui` (+ `keymaker_gui.py`), the menu entries and launcher, the icon, `keymaker-provision` (+ the Python reference), the demo CA certificate |
+| `keymaker-demo-factory` | same four (not Arch) | the demo CA private key only, for `factory personalize` in a lab; depends on `keymaker` |
+
+Versions: `X.Y.Z~debian13` / `X.Y.Z~ubuntu24.04` (`~` sorts before the plain
+version), Arch `X.Y.Z-<pkgrel>`. A release has 12 `.deb`, 1 Arch package,
+13 SBOMs and `SHA256SUMS`.
+
+### 28.2 What `teton-compute` installs and why
+
+* **sysusers:** user `keymaker` (no login), group `keymaker-admin`, and
+  `keymaker` added to `bluetooth` so BlueZ's own D-Bus policy lets it in.
+* **polkit rule:** user `keymaker` may modify system connections, control the
+  Wi-Fi device, scan, enable Wi-Fi, and start exactly
+  `keymaker-provisioned.target`.
+* **Service unit:** `Type=notify` (the daemon tells systemd when it is ready),
+  `User=keymaker`, `UMask=0077`, `AmbientCapabilities` and `CapabilityBoundingSet` = `CAP_NET_ADMIN`,
+  `PrivateDevices`, the `Protect*` and `Restrict*` options,
+  `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `NoNewPrivileges`,
+  `RestrictAddressFamilies`, `SystemCallFilter=@system-service`,
+  `MemoryDenyWriteExecute`, `StateDirectory` / `RuntimeDirectory`,
+  `ConditionPathExists` on the identity (no restart loop before one exists),
+  `Restart=on-failure`, `PartOf=` bluetooth and NetworkManager.
+* **bluetoothd drop-in:** starts `bluetoothd -f
+  /usr/share/teton-compute/bluetooth-main.conf --noplugin=midi` instead of
+  editing the bluez package's file: `ControllerMode = le`, `SecureConnections
+  = on`, `JustWorksRepairing = never`, `KeySize = 16`, no MIDI plugin.
+* **postinst:** runs sysusers, installs the demo identity only if none
+  exists, reloads D-Bus (its trigger runs too late otherwise), restarts
+  bluetoothd, enables and restarts the service. **prerm** stops and disables
+  it; **postrm** reloads systemd and bluetoothd.
+
+### 28.3 What `keymaker` installs
+
+`/usr/bin/keymaker-gui` is a wrapper that runs `keymaker_gui.py` with
+`python3 -I` (ignore `PYTHON*` variables, user site-packages and the current
+directory). Menu entries: **Keymaker** (the GUI, with a batch action) and
+**Keymaker (terminal)** (`Terminal=true`, runs `keymaker-desktop`, which
+waits for Enter so the result stays readable). Debian: GTK and PyGObject are
+`Recommends`. Arch: `depends`.
+
+### 28.4 Arch
+
+`packaging/arch/PKGBUILD` builds from the checkout it sits in
+(`_root=$(realpath "$startdir/../..")`), with `-DKEYMAKER_COMPUTE_DAEMON=OFF`,
+`options=(!lto !debug)` (the project sets its own flags), runs every test in
+`check()`, and installs only the `configurator` component. makepkg refuses to
+run as root, so CI builds as a `builder` user.
+
+### 28.5 SBOMs
+
+`scripts/make-sbom.py` writes SPDX 3.0.1 JSON-LD: one `CreationInfo` shared
+by every element; an `Organization` (creator) and a `Tool`; an `SpdxDocument`
+holding one `software_Sbom` (type `build`); the package with its package URL
+(`pkg:deb/…` or `pkg:alpm/arch/…`), SHA-256 and declared licence (a
+`simplelicensing_LicenseExpression`); `dependsOn` as
+`LifecycleScopedRelationship` with scope `runtime` (Depends) or `build`
+(compiled-in -dev packages); `hasOptionalDependency` (Recommends /
+optdepends). A package that is both a runtime and a build dependency is one
+element. Versions are what the build host has installed. CI validates every
+file with `spdx3-validate` (SHACL against the SPDX model).
+
+### 28.6 Workflows
+
+* **`ci.yml`:** §16.5.
+* **`codeql.yml`:** CodeQL `security-extended` on C/C++ (a traced release
+  build, no tests), Python and the workflows themselves; on pushes, pull
+  requests and weekly. Findings appear under Security → Code scanning.
+* **`release.yml`** (a `v*` tag): `version` (tag = `v` + the CMake version =
+  the PKGBUILD `pkgver`, `X.Y.Z` only), then `ci.yml` as a reusable workflow,
+  then `publish` (in the `release` environment, which can require a
+  maintainer's approval): download all packages, count them, write
+  `SHA256SUMS`, attest every file with Sigstore build provenance
+  (`actions/attest-build-provenance`), fill the release notes template, and
+  create a **draft** release. A person publishes it.
+* **Supply chain:** every third-party action is pinned by commit SHA with the
+  version in a comment; Dependabot proposes updates weekly. ruff lints the
+  Python (`ruff.toml`).
+
+**Checking a download:** `sha256sum --ignore-missing -c SHA256SUMS`, then
+`gh attestation verify <file> --repo <owner>/Keymaker`, which proves the file
+came from this repository's release workflow at the tagged commit.
+
+### 28.7 The hardening check
+
+`scripts/check-hardening.sh` reads the ELF: PIE, RELRO and BIND_NOW,
+non-executable stack, stack protector, FORTIFY (`__*_chk` imports, or all
+Keymaker units compiled with `_FORTIFY_SOURCE=3` per the recorded command
+line), and landing pads **in Keymaker's own functions** (`endbr64` on x86,
+PAC/BTI on arm64), found by symbol; plus the CET / BTI ELF properties, which
+need a C library built for them. makepkg strips the packaged binary, so the
+Arch job checks the unstripped build and compares its `.text` byte for byte
+with the installed binary.
+
+---
+
+## 29. Security model, evidence and compliance in brief
+
+### 29.1 The layers
+
+L0 physical (no button; the code on a removable card, only the ID on the
+compute) → L1 BLE link (LE Secure Connections, 16-byte key, no bond) → L2
+handshake (SPAKE2+ with an scrypt record, device certificate, signature over
+the transcript, persistent lockout, setup window) → L3 records (AES-256-GCM,
+per-direction keys bound to the transcript, counters, padding) → L4
+application (validation, credentials only after authentication, signed
+results, commit on `finish`) → L5 implementation (sans-IO core, wiped
+secrets, strict parsers, sanitizers, fuzzing, hardening, CodeQL) → L6 life
+cycle (Bluetooth off once provisioned, reset only by an administrator) → L7
+supply chain (attestations, SBOMs, pinned actions).
+
+### 29.2 The invariants (SECURITY_MODEL §8)
+
+No credentials before full authentication; no confirmation before the
+attempt is saved; no unauthenticated plaintext; keys belong to one handshake;
+one run, one secret; secrets only in wiping types; every failure closes; a
+provisioned compute is silent; commit only on acknowledgement; reset never
+refunds guesses; no secret in arguments or the environment.
+
+### 29.3 The evidence
+
+CI proves what software can: no plaintext on the simulated air, the attack
+tests, no secret in the journal, status or state file, no secret in JSON mode
+or arguments, fuzzing. On hardware (EVIDENCE.md): E1 a `btmon` trace (SC flag
+in both pairing PDUs, key size 16, Encryption Change before the first
+write, no plaintext); E2 the journal, the agent's D-Bus traffic, state files,
+NetworkManager without secrets; E3 an unencrypted write refused with ATT
+error 0x05 / 0x0F; E4 no secret in process arguments with the GUI, no bonds
+left; E5 lockout survives a restart, an unconfirmed join rolls back.
+
+### 29.4 The risks that remain
+
+Status in SECURITY_MODEL §11. The ones to know: R17 (on WPA-Personal every
+compute holds the same password; isolated network required; 802.1X designed),
+R2/R4 (technician certificates and authenticated reset designed), R19 and R5
+(platform hardening and a TPM for production; the audit reports them), R6
+(demo CA key public), R21 (release trust rests on GitHub and the maintainers'
+settings), R22 (the compute cannot refuse legacy pairing; the protocol never
+relies on the link layer).
+
+### 29.5 Compliance
+
+COMPLIANCE.md maps GDPR, HIPAA, SOC 2 Type II, UK Cyber Essentials and US law.
+The short version: no framework certifies software; Keymaker holds no
+personal or clinical data, and its design (minimal data, per-device secrets,
+signed receipts, attested releases) supports the controls; what blocks real
+deployment is the demo material, the platform hardening, the shared Wi-Fi
+password, technician authentication, an update path for installed computes,
+and the operator's own processes (retention, DPIA, BAAs, incident response).
+
+---
+
+## 30. Decisions and their reasons
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-11-28 | C++23, Clang ≥ 19, OpenSSL 3/4, nlohmann_json, GoogleTest, CMake presets + Ninja | modern C++ with `std::expected`; Clang for Safe Buffers and sanitizers; OpenSSL on every target |
+| 2026-11-28 | SPAKE2+ (RFC 9383) plus a device certificate | proves both sides know the code without revealing anything testable offline; the certificate proves the compute is genuine even if a code leaks |
+| 2026-11-28 | scrypt (N = 2^17, r = 8, p = 1) and 10-digit codes, instead of PBKDF2 and 8 digits | a stolen record costs about a GPU-month per device instead of under an hour; Argon2id needs OpenSSL 3.2, Ubuntu 24.04 has 3.0 |
+| 2026-11-28 | FIPS 140-3 readiness dropped | SPAKE2+ is not NIST-approved; mutual code authentication mattered more |
+| 2026-11-28 | GDBus (GLib) instead of sdbus-c++ | sdbus-c++ is 1.4 on Ubuntu 24.04 and 2.1 on Debian 13 (incompatible); libnm needs GLib anyway: one library, one loop |
+| 2026-11-28 | agent as a dedicated `keymaker` user, one process, one main loop | least privilege through polkit and D-Bus policy |
+| 2026-11-28 | integration through the status interface (D-Bus, state file, systemd target), never by linking | keeps link security, counter and timeouts in one audited process |
+| 2026-11-28 | one package per device: `teton-compute`, `keymaker` | install what each device needs |
+| 2026-11-28 | Q1: no `busy` message to a second configurator; refuse it at pairing, ATT errors, INFO `busy` | BlueZ's GATT server sends a notification to every client, which would break the active session |
+| 2026-11-28 | Q2: ship a `bluetooth.service` drop-in | a dedicated compute; the alternative edits a file owned by bluez |
+| 2026-11-28 | Q3: keep the country code, raw generic netlink | no new library; only `NL80211_CMD_REQ_SET_REG` |
+| 2026-11-28 | Q5: `Reset()` keeps the attempt counter | otherwise reset + five guesses, repeated, bypasses the lockout |
+| 2026-11-28 | Q6: packages for both Ubuntu 24.04 and Debian 13 | a Debian build does not run on Ubuntu (glibc) |
+| 2026-11-29 | Q4: bondable while unprovisioned, remove every bond at disconnection and start | Linux refuses pairing from a central asking to bond when the peripheral is not bondable |
+| 2026-11-29 | `SecureConnections = on`, not `only` (option A) | `only` admits only authenticated pairing, which a headless compute cannot offer; Just Works links dropped after a reboot. The protocol never relies on the link layer (R22) |
+| 2026-11-29 | setup window, commit on `finish` with rollback, `get_result` (Matter-inspired) | an unprovisioned compute is not open forever; it never stays on a network nobody confirmed |
+| 2026-11-29 | factory generates the whole identity (demo flow) | simplest for the demo; later complemented by enroll (R18) |
+| 2026-11-29 | site profiles designed only | keep the demo simple to test; format and crypto stay in the core |
+| 2026-11-29 | `keymaker` built per distribution and architecture; keeps `keymaker-provision`; packaged for Arch | it holds the C++ CLI; a technician laptop may run Arch |
+| 2026-11-29 | releases: a `vX.Y.Z` tag drafts a release with Sigstore attestations and `SHA256SUMS`; no signing key; a person publishes | provenance without a long-lived key to protect |
+| 2026-11-29 | a basic GUI in the packaging stage instead of after v1 | technicians on a desktop; it is only a JSON-mode client |
+| 2026-11-30 | GitHub Actions pinned by commit SHA, Dependabot | a moved or hijacked tag cannot change what builds a release |
+| 2026-11-30 | rename the device "gateway" → "compute" everywhere | owner's naming; wire fields where `gateway` means the router stayed |
+| 2026-11-30 | R16: setup code on a removable card; device label ID only | a visitor could photograph a label on the compute |
+| 2026-11-30 | R11: never keep codes | a code database is worth stealing; a lost card means re-personalising |
+| 2026-11-30 | R2/R4: technician certificates and authenticated reset designed only | larger wire change; documented in PROTOCOL §16 |
+| 2026-11-30 | R17: network requirements; 802.1X EAP-TLS designed only (built, then removed the same day) | keep the demo's wire format and test scope small |
+| 2026-11-30 | R18 enroll + `--csr`, R5 key URIs, R19 audit, R21 release environment | the parts of the risk register that software can fix |
+| 2026-11-30 | SBOMs in SPDX 3.0.1 | the current SPDX version, validated in CI |
+| 2026-11-30 | `keymaker-demo-factory` package | the factory step works in a lab after install; `keymaker` never carries a CA key |
+| 2026-11-30 | evidence capture and checker scripts designed only | the procedure with standard tools is enough for the demo |
+| 2026-11-30 | public docs describe only the final project; these notes keep the history | readers see the product, the author keeps the reasons |
+
+---
+
+## 31. History: what changed and why
+
+* **Protocol, before the first release:** the ECDH + HMAC setup-code proof
+  became SPAKE2+; the record IV moved into the record; record plaintexts were
+  padded to 256-byte blocks; BLE link encryption became mandatory; in-record
+  errors, refusing plaintext errors once the channel is open, and rejecting
+  unknown critical extensions were specified; the second-configurator
+  `busy` message was dropped (Q1); the code grew from 8 to 10 digits and
+  PBKDF2 became scrypt (record and derived values changed, no message
+  format); chunks were capped at 512 bytes after BlueZ silently truncated a
+  certificate at MTU 517; the setup window, commit on `finish`, `get_result`
+  and `no_result` were added; the label split into device label and setup
+  card.
+* **Bluetooth settings learned on hardware:** bondable while unprovisioned;
+  `SecureConnections = on` not `only`; LE only (BR/EDR caused classic link
+  keys and connection attempts); no MIDI plugin (PipeWire's MIDI service
+  triggered a colliding security request); power-off 1.5 s after `bye`.
+* **Naming:** the device was the "gateway" (package `teton-gateway`, daemon
+  `keymaker-gateway`, `GATEWAY.md`) until the rename; the new package
+  declared `Conflicts/Replaces teton-gateway` for the lab Pis, removed again
+  once they were upgraded.
+* **Built, then removed:** 802.1X EAP-TLS with the compute's own certificate
+  (an `eap` object in `set_wifi`, `certificate_rejected`, `--eap-*` options,
+  GUI fields, tests and a vector), taken out to keep the demo small; the
+  Stage 7 capture scripts and btsnoop checker, replaced by the manual
+  procedure; site-profile CLI code (Stage 5), kept as a design.
+* **Fixed from reviews and scanners:** receipts written via temp file +
+  `RENAME_NOREPLACE` + directory fsync, copied receipts flagged as
+  duplicates, control characters escaped in terminal and CSV output (Sourcery
+  review); clang-tidy 19 quirks (named references for `Result<optional>`);
+  CodeQL path injection (§26.6); the Arch hardening check on the unstripped
+  build (§28.7); `keymaker-compute` "not allowed" message; the `not_found`
+  text no longer suggests a button.
+* **Stages:** 1 spec, PKI, vectors; 2 core, simulated link, tooling, CI; 3
+  compute agent, packages, two-Pi test; 4 CLI, factory, BlueZ central; 5
+  batches, receipts audit, CSV; 6 packaging, releases, GUI, Arch, then the
+  risk-register fixes; 7 security evidence; 8 final docs and v1.0.0.
+
+---
+
+## 32. What the hardware tests found
+
+Two Raspberry Pi 5s (Raspberry Pi OS 13), packages from CI, a real
+WPA3-Personal network; later an Arch laptop for the GUI.
+
+**Compute (2026-11-29):** five wrong codes then `locked_out` with
+`retry_after` (the certificate verified each time); WPA3 joined with SAE and
+PMF required; a wrong Wi-Fi password gave a signed `wrong_password`, then the
+right one a signed `ok` in the same session; `bye` received and Bluetooth off;
+no bond on either Pi; reset deleted "Keymaker Wi-Fi" and kept the attempt
+counter; provisioning still worked after a reboot; MTU 517 negotiated.
+
+| Problem found | Cause | Fix |
+|---|---|---|
+| Pairing refused | Linux refuses a bonding request on a non-bondable peripheral | bondable while unprovisioned; bonds removed at disconnection and start |
+| Pairing waited for a click | the desktop's agent (DisplayYesNo) handled the confirmation | the configurator registers its own NoInputNoOutput agent |
+| Status name not owned | dpkg's D-Bus trigger runs after postinst | postinst reloads D-Bus; the daemon fails fast |
+| The compute never saw the connection | a new device arrives in `InterfacesAdded`, already connected | watch `InterfacesAdded` too |
+| Certificate in M2 corrupted | an ATT value is at most 512 bytes; BlueZ truncates silently | chunks capped at 512 bytes |
+| INFO read stalled, link dropped mid-pairing | bluetoothd's MIDI plugin read the configurator's PipeWire MIDI service | `--noplugin=midi` |
+| `finish` failed, bond left behind | power-off inside the write handler; `RemoveDevice` refused once off | power-off 1.5 s after `bye`, devices removed first |
+| Every Just Works link dropped after a reboot | SC-only mode admits only authenticated pairing; applied only on a fresh adapter | `SecureConnections = on` |
+| Advertising never resumed after some resets | re-registering a registered GATT app gave `AlreadyExists` | skip registration when registered |
+
+**Configurator (2026-11-29):** the wizard (scan, pairing, genuine check,
+network list, WPA3 join, receipt); a given network asked only for the card and
+password; a wrong code detected; no bonds; a closed setup window gave
+`not_found` and `open-window` fixed it; JSON mode with no secret in events;
+a factory identity provisioned with its own card; a reboot during the
+fail-safe rolled back. Lesson: the card is typed without echo, so a typo shows
+only as a refused format or a wrong code.
+
+**Batches and receipts (2026-11-29):** `--loop` across a reset (2 online,
+exit 0); `verify-receipts` all `ok`, including receipts from an earlier build;
+an edited receipt → "device signature invalid", exit 1; `export-csv` refused
+an existing file and marked the edited row `verified = no`; no bonds.
+
+**Packages and GUI (2026-11-30, reported by the owner):** the renamed
+packages installed on the Pis, the CLI provisioned from the Pi, the GUI worked
+on the Arch laptop; `keymaker-compute status` needs root or the
+`keymaker` / `keymaker-admin` group (now explained by the command itself).
+
+---
+
+## 33. Explaining it: likely questions
+
+* **Why not just a QR code with the Wi-Fi password?** It would put the site's
+  password on a label and in any photo of it; Keymaker never puts a reusable
+  secret on the device, and the password only ever travels encrypted to the
+  one genuine compute.
+* **Why SPAKE2+ and not plain BLE pairing with a passkey?** A passkey derived
+  from the label is broken by one recorded pairing, and Just Works has no
+  authentication. SPAKE2+ gives mutual authentication from a short code with
+  no offline test, and the protocol is secure even over an unencrypted link.
+* **What does an attacker with a radio get?** Nothing usable: the handshake
+  reveals nothing testable, records are AES-GCM with keys bound to the
+  transcript, and one guess per connection with a persistent lockout.
+* **What if someone steals a compute?** Its own identity and, on a
+  WPA-Personal site, the Wi-Fi password; never other computes' secrets. The
+  code needs a GPU-month of scrypt guessing. Production adds a TPM and
+  encrypted storage; the site isolates the Teton network.
+* **What if the CA key leaks?** Fake certificates still cannot produce
+  confirmV without the compute's record, so no credentials leak; revocation is
+  a denylist shipped with keymaker.
+* **How does the compute know a technician is allowed?** Today: holding the
+  setup card. Designed: technician certificates as a second factor.
+* **Why commit only on `finish`?** So a compute never stays on a network the
+  technician did not see succeed; the receipt and the compute's state agree.
+* **How do you know the C++ is right?** An independent Python implementation
+  produces the same bytes; RFC 9383 and RFC 7914 vectors; attack tests;
+  fuzzing behind the encryption; sanitizers; static analysis.
+* **How do you know a release is what you built?** Sigstore build provenance
+  for every file, `SHA256SUMS`, SBOMs, SHA-pinned actions, a draft a person
+  publishes.
+* **Why a separate agent and not a library in the product?** Link security,
+  the attempt counter and timeouts stay in one audited process; the product
+  integrates through D-Bus, a state file and a systemd target.
+* **What is still demo?** The public CA key, the shared demo identity, the
+  Raspberry Pi platform without encrypted storage or signed boot, site
+  profiles and technician certificates not built.
+
+---
+
+## 34. Alternatives, zero trust and brute force
+
+The full version is `docs/DESIGN.md` §2 and `docs/SECURITY_MODEL.md` §15–§17.
+This is the spoken version.
+
+### 34.1 Why not the alternatives, in one line each
+
+* **BLE alone:** a headless compute can only pair Just Works, so nothing stops
+  a man in the middle or proves which device is there. BLE is only the pipe.
+* **Matter:** the same building blocks (BLE, SPAKE2+, device certificate,
+  fail-safe), but a whole smart-home stack with CSA certification and phone or
+  hub commissioners. Keymaker borrows the setup window, commit on `finish` with
+  rollback, and `get_result`. Matter's passcode is 8 digits (about 27 bits)
+  with PBKDF2; Keymaker has 10 digits (about 33 bits) with scrypt.
+* **SoftAP:** the laptop leaves its network, hospital Wi-Fi monitoring flags a
+  rogue access point, nothing authenticates the device (an evil twin collects
+  the password), and a recorded WPA2 handshake can be cracked offline.
+* **DPP:** the right standard, but the Pi 5's driver support is a kernel patch
+  under review, NetworkManager does not offer it, and legacy mode hands over a
+  shared password anyway. No manufacturer check, no signed receipt.
+* **Wi-Fi Aware:** Linux support is new and limited to a few drivers; it would
+  still need a protocol like Keymaker's on top.
+
+### 34.2 Likely follow-up questions
+
+* **Is DPP not more secure?** In two ways: its key is 256-bit, so there is
+  nothing to brute-force, and Connectors give each device its own network key.
+  Keymaker is better at proving the device is a genuine Teton compute, at
+  feedback and receipts, and at running on today's hardware. Connectors could
+  be carried inside `set_wifi` if a site and the driver supported them.
+* **Is Keymaker zero trust?** Partly. Per-device identity and authentication of
+  every session: yes. A shared site password (R17), any card holder may
+  provision (R2) and no remote attestation: not yet. Designed answers: 802.1X
+  EAP-TLS (PROTOCOL §17) and technician certificates (PROTOCOL §16).
+* **How can it be attacked?** Around the cryptography: the SD card (Wi-Fi
+  password, device key, record), a setup card, the laptop, the factory, the
+  platform. The SD card is the cheapest damaging one; the answer is a TPM,
+  encrypted storage and an enclosure (R5, R19).
+* **Can the code be brute-forced?** Over the air: one guess per connection, a
+  lockout up to 1 hour, only during a setup window; at most about 8,760 guesses
+  a year out of 10^10. From a stolen record: yes, about a GPU-month (R1).
+* **How would you remove that?** Replace the code with a 128-bit secret on the
+  card (nothing to guess), delete the record after `finish`, and seal it to a
+  TPM. A short code as a fallback would bring the problem back, because it
+  needs its own record. Deleting on flash is not a reliable erase, and `reset`
+  keeps the record today, so deletion needs an authenticated reset first (R4).
+* **What must be decided before the first batch?** The TPM and enclosure, the
+  card secret, and shipping without the demo identity. Everything else can come
+  as an update.

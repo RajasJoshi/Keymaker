@@ -27,7 +27,7 @@ void put(const fs::path& p, std::string_view text, unsigned mode = 0600) {
     ASSERT_TRUE(atomic_write(p, as_bytes(text), mode).has_value());
 }
 
-/// Install the demo identity the way the factory (Stage 4) will.
+/// Install the demo identity the way the factory does.
 void install_identity(const fs::path& dir, unsigned key_mode = 0600) {
     fs::create_directories(dir);
     const auto& rec = record_for("3F9A2C");

@@ -1,4 +1,4 @@
-# keymaker: the configurator (ARCHITECTURE §2, Stages 4 and 5).
+# keymaker: the configurator (ARCHITECTURE §2, CONFIGURATOR.md).
 #
 #   keymaker_cli      the provisioning engine, message catalogue, receipts and
 #                     the simulated radio: no GLib, builds everywhere, tested in CI

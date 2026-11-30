@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Stage 3 hardware test: provision a real compute over real BLE.
+"""Hardware test: provision a real compute over real BLE.
 
-A TEST-ONLY configurator (the real one is the Stage 4 CLI). It is a second,
+A TEST-ONLY configurator (the real one is `keymaker`). It is a second,
 independent implementation of the configurator side of docs/PROTOCOL.md,
 built on the Python reference in tests/vectors/ (pure-Python SPAKE2+ and
 Python `cryptography`), talking to the C++ compute agent through BlueZ.
@@ -418,8 +418,8 @@ async def _provision_ble(args: argparse.Namespace, psk: str, wrong_psk: str | No
         finally:
             # PROTOCOL §2.5: the configurator keeps no bond either. Removing the
             # device also disconnects; best effort, there is nothing to keep.
-            # Bounded: after a failure, bleak's unpair() can wait forever (Stage 3
-            # hardware test), which hid the reason for the failure.
+            # Bounded: after a failure, bleak's unpair() can wait forever, which
+            # would hide the reason for the failure.
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(client.unpair(), timeout=5)
 

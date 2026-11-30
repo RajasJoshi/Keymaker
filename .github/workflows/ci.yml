@@ -2,16 +2,14 @@
 # packages + SBOMs for Ubuntu 24.04 and Debian 13: teton-compute for the
 # compute, keymaker (the CLI and GUI) for the provisioning device; plus the
 # Arch Linux keymaker package (x86_64). Runs on pushes to
-# main, dev and stage* branches, on stage-* tags, on pull requests, and by
-# hand (workflow_dispatch; GitHub shows that button only once this file is on
+# main and dev, on pull requests, and by hand (workflow_dispatch; GitHub shows that button only once this file is on
 # the default branch). v* tags run it through release.yml (workflow_call),
 # which then attests the packages and drafts the release (docs/RELEASE.md).
 name: ci
 
 on:
   push:
-    branches: [main, dev, 'stage*']
-    tags: ['stage-*']
+    branches: [main, dev]
   pull_request:
   workflow_dispatch:
   workflow_call:

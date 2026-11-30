@@ -1,4 +1,5 @@
-# Two .deb packages, one per device (docs/COMPUTE.md §13.1), built with CPack:
+# Three .deb packages, one per device plus a demo-only factory package
+# (docs/COMPUTE.md §13), built with CPack:
 #   cmake --preset release -DKEYMAKER_PACKAGE_SUFFIX=debian13
 #   cmake --build --preset release
 #   (cd build/release && cpack -G DEB)
@@ -10,9 +11,12 @@
 #   keymaker       the provisioning device: the `keymaker` CLI (wizard, JSON
 #                  mode, --loop, verify-receipts, export-csv, factory
 #                  personalize), keymaker-gui, the menu entries, and the Python test
-#                  configurator `keymaker-provision` kept for hardware tests.
-#                  Built per distribution and architecture, like teton-compute
-#                  (owner's decision 2026-11-29). Releases: docs/RELEASE.md.
+#                  configurator `keymaker-provision` for hardware tests.
+#                  Built per distribution and architecture, like teton-compute.
+#   keymaker-demo-factory
+#                  DEMO only: the public demo CA private key, for `keymaker
+#                  factory personalize` in a lab (docs/RELEASE.md §2.1).
+# Releases: docs/RELEASE.md.
 
 set(KEYMAKER_PACKAGE_SUFFIX "" CACHE STRING "Distribution tag in the package version, e.g. debian13 or ubuntu24.04")
 
@@ -24,7 +28,7 @@ install(FILES ${PROJECT_SOURCE_DIR}/tests/hw/provision.py ${PROJECT_SOURCE_DIR}/
               ${PROJECT_SOURCE_DIR}/tests/vectors/spake2plus.py ${PROJECT_SOURCE_DIR}/demo/pki/teton-demo-root-ca.crt
         DESTINATION share/keymaker COMPONENT configurator)
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION share/doc/keymaker COMPONENT configurator)
-# Technician GUI (docs/CONFIGURATOR.md §10) and the menu entries (docs/RELEASE.md §5):
+# Technician GUI (docs/CONFIGURATOR.md §9) and the menu entries (docs/RELEASE.md §5):
 # "Keymaker" opens the GUI, "Keymaker (terminal)" the wizard in a terminal.
 install(PROGRAMS ${C}/keymaker-gui DESTINATION bin COMPONENT configurator)
 install(FILES ${PROJECT_SOURCE_DIR}/gui/keymaker_gui.py DESTINATION share/keymaker COMPONENT configurator)
@@ -36,7 +40,7 @@ set(components configurator)
 
 # ---------------------------------------------------------------- keymaker-demo-factory (DEMO only)
 # The demo CA's private key, so `keymaker factory personalize` works straight
-# after install in the lab (owner's decision 2026-11-30, RELEASE.md §2.1). The
+# after install in the lab (RELEASE.md §2.1). The
 # key is public in demo/pki/ anyway; a production factory key never leaves its
 # HSM, and the keymaker package itself never carries it. Not built for Arch.
 install(FILES ${PROJECT_SOURCE_DIR}/demo/pki/teton-demo-root-ca.key DESTINATION share/keymaker/demo-factory
@@ -65,7 +69,7 @@ if(TARGET keymaker-compute)
   # the public vector certificate and key, and the SPAKE2+ record taken from the
   # reference vectors, so the package needs no Python and derives nothing.
   # postinst copies it to /var/lib/keymaker/identity only if no identity exists.
-  # Production computes get a unique identity from the factory instead (§13.1).
+  # Production computes get a unique identity from the factory instead (§13).
   file(READ ${PROJECT_SOURCE_DIR}/tests/vectors/handshake_v1.json vectors)
   string(JSON demo_id GET "${vectors}" device_id)
   string(JSON demo_w0 GET "${vectors}" w0_hex)
@@ -103,13 +107,6 @@ set(CPACK_DEBIAN_PACKAGE_CONTROL_STRICT_PERMISSION ON)
 set(CPACK_DEBIAN_COMPUTE_PACKAGE_NAME teton-compute)
 set(CPACK_DEBIAN_COMPUTE_PACKAGE_SHLIBDEPS ON)
 set(CPACK_DEBIAN_COMPUTE_PACKAGE_DEPENDS "bluez, network-manager, dbus, polkitd, systemd")
-# The package was called teton-gateway before 2026-11-30 (owner's rename to
-# "compute"): installing teton-compute removes it and takes over its files
-# (same D-Bus policy and polkit rule names); the identity in /var/lib/keymaker
-# and the attempt counter are kept.
-set(CPACK_DEBIAN_COMPUTE_PACKAGE_CONFLICTS "teton-gateway")
-set(CPACK_DEBIAN_COMPUTE_PACKAGE_REPLACES "teton-gateway")
-set(CPACK_DEBIAN_COMPUTE_PACKAGE_PROVIDES "teton-gateway")
 set(CPACK_DEBIAN_COMPUTE_PACKAGE_CONTROL_EXTRA ${CMAKE_CURRENT_SOURCE_DIR}/compute/postinst
     ${CMAKE_CURRENT_SOURCE_DIR}/compute/prerm ${CMAKE_CURRENT_SOURCE_DIR}/compute/postrm
     ${CMAKE_CURRENT_BINARY_DIR}/conffiles)

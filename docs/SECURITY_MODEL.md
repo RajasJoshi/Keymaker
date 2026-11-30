@@ -11,13 +11,10 @@ physical access, supply chain, fleet effects, privacy; minimise what the device
 knows, assume physical access, each device its own trust boundary, integrate
 safely, transparency over obscurity). Section 14 maps each one to Keymaker.
 
-**Status:** v1, pre-release, updated 2026-11-30 after the risk-register fixes (Stages 1–5 done and tested on
-two Raspberry Pi 5s; Stage 6, packaging, releases and the technician GUI,
-built and tested on the Pis and an Arch Linux laptop). Everything described
-as a *control* is specified in `PROTOCOL.md` and implemented; controls marked
-**proposed** are recommendations waiting for the project owner's decision
-(section 11) and are not part of the design yet; **designed** means specified
-but deliberately kept out of the demo code.
+**Status:** v1. Everything described as a *control* is specified in
+`PROTOCOL.md` and implemented; **designed** means specified (`PROTOCOL.md`
+§16, §17) but not implemented; **production** marks what a real deployment
+adds beyond this demo (section 11).
 
 ## Contents
 
@@ -35,6 +32,9 @@ but deliberately kept out of the demo code.
 12. [Assurance: how the model is verified](#12-assurance-how-the-model-is-verified)
 13. [Keeping this model current](#13-keeping-this-model-current)
 14. [Alignment with Teton's device security principles](#14-alignment-with-tetons-device-security-principles)
+15. [An attacker's view](#15-an-attackers-view)
+16. [Fixing for production: what freezes at manufacture](#16-fixing-for-production-what-freezes-at-manufacture)
+17. [Removing brute force of the setup code](#17-removing-brute-force-of-the-setup-code)
 
 ---
 
@@ -178,7 +178,7 @@ not an oversight.
 | AS6 | The factory protects the CA key and does not leak setup codes. In the demo the CA key is public on purpose. | CA leak: certificates can be minted, but credentials still need each device's record (G2 holds). Code leak: affected computes can be provisioned by anyone (R11) |
 | AS7 | The configurator's clock is roughly right (certificate validity checks; receipts are re-checked at the time they arrived). The compute has **no** trusted clock. | Wrong laptop clock: valid certificates refused or expired ones accepted. The compute never relies on absolute time except for the lock, which cannot be shortened by moving its clock back |
 | AS8 | If site profiles are adopted, the passphrase is shared only with authorised technicians and is at least 12 characters. | The profile file can be decrypted by whoever has both |
-| AS9 | The technician's Bluetooth adapter supports LE Secure Connections and a 16-byte key, and keymaker's own BlueZ agent is used. The compute runs BlueZ `SecureConnections = on`, not `only` (owner's decision 2026-11-29: `only` admits only authenticated pairing, which a headless compute cannot offer), so **the compute cannot refuse LE Legacy Pairing itself**. | A legacy-paired link can be decrypted from a recording; only the link layer is lost, L2 and L3 still protect everything (R22) |
+| AS9 | The technician's Bluetooth adapter supports LE Secure Connections and a 16-byte key, and keymaker's own BlueZ agent is used. The compute runs BlueZ `SecureConnections = on`, not `only` (`only` admits only authenticated pairing, which a headless compute cannot offer), so **the compute cannot refuse LE Legacy Pairing itself**. | A legacy-paired link can be decrypted from a recording; only the link layer is lost, L2 and L3 still protect everything (R22) |
 | AS10 | Each site runs its own network under its IT team's rules; Teton devices must fit them and never become a source of risk for the site. | A compromised compute could become a way into the site network (R17) |
 | AS11 | Manufacturing involves external partners; components and personalisation steps pass through several hands and can be manipulated. | Identities or codes could be copied at the factory (R18) |
 | AS12 | The GitHub repository, its maintainers' accounts, GitHub Actions and Sigstore are not compromised. Third-party actions are pinned by commit SHA. | Malicious packages could be built and attested as genuine (R21) |
@@ -261,9 +261,8 @@ S1 in clear.
   which proves knowledge of the setup code (§4, §6); the code exists only on
   the label; the compute listens only while its setup window is open (G10).
 * **Limit:** in v1, *any* setup-card holder can provision (R2). The code is
-  no longer on the installed compute (R16). Technician certificates, which
-  would require an authorised person as well, are designed in `PROTOCOL.md`
-  §16 and not built (owner's decision 2026-11-30).
+  not on the installed compute (R16). Technician certificates, which would
+  require an authorised person as well, are designed in `PROTOCOL.md` §16.
 * **Tests:** `Session.ComputeRejectsAWrongConfirmationAndReportsAttemptsLeft`,
   `Session.RequestsRefusedBeforeSetupCodeAccepted`,
   `Session.LabelsAndSetupCodes`, `Engine.WrongSetupCodeFailsWithAuthFailed`.
@@ -300,11 +299,11 @@ S1 in clear.
   (30 s, doubling, 1 h cap), survives restarts and `reset`, and cannot be
   shortened by moving the compute's clock back; if the counter cannot be read
   or saved, even the right code is refused (§6). The record is derived with
-  scrypt (N = 2^17, r = 8, p = 1, 128 MiB) from a 10-digit code (owner's
-  decision 2026-11-28, R1).
+  scrypt (N = 2^17, r = 8, p = 1, 128 MiB) from a 10-digit code (R1).
 * **Limit:** a stolen record (A4) can still be brute-forced offline: 10^10
   codes × one 128 MiB scrypt run each, roughly a month on one high-end GPU per
-  device (estimate, PROTOCOL §14). Keeping the record out of reach is R5.
+  device (estimate, PROTOCOL §14). Keeping the record out of reach is R5;
+  section 17 says how to remove the problem.
 * **Tests:** `Spake2Plus.Rfc9383TestVector`,
   `Spake2Plus.ScryptMatchesRfc7914`,
   `Spake2Plus.RandomRunsAgreeAndDifferentCodesDoNot`,
@@ -318,8 +317,7 @@ S1 in clear.
   `ComputeFiles.AttemptCounterRoundTripsAndFailsClosedWhenDamaged`,
   `Compute.LockedOutComputeAnswersAndDisconnects`,
   `Compute.ResetReturnsToUnprovisionedAndKeepsTheAttemptCounter`; on
-  hardware: five wrong codes, then `locked_out` with `retry_after`
-  (`COMPUTE.md` §14.1).
+  hardware: `docs/EVIDENCE.md` E5.
 
 ### G6. Forward secrecy
 
@@ -334,10 +332,8 @@ key leak later.
 * **Tests:** IV freshness: `Session.RecordIvComesFromOpenSslAndIsFreshEveryTime`.
   Scalar freshness: `Spake2Plus.RandomRunsAgreeAndDifferentCodesDoNot`
   asserts the prover's share differs on every run, and
-  `Spake2Plus.TheVerifierShareIsFreshEveryRun` the compute's. No bond kept: verified on two Pi 5s
-  (`bluetoothctl devices Paired` empty after each session, `COMPUTE.md` §14.1,
-  `CONFIGURATOR.md` §9.7.1). The `btmon` evidence of fresh pairing and link
-  encryption is Stage 7.
+  `Spake2Plus.TheVerifierShareIsFreshEveryRun` the compute's. No bond kept,
+  fresh pairing and link encryption: hardware evidence (`docs/EVIDENCE.md`).
 
 ### G7. Outcomes are verifiable afterwards
 
@@ -365,8 +361,7 @@ key leak later.
   `Receipts.TerminalOutputCannotCarryEscapeSequences`,
   `Engine.ProvisionsTheComputeAndReturnsAVerifiableReceipt`,
   `Vectors.DeviceCertificateAndSignatures`, `Cli.EndToEnd` (edited and copied
-  receipts, unsaved receipt); fuzzing: `fuzz_receipt`. On hardware: an edited
-  receipt fails with "device signature invalid" (`CONFIGURATOR.md` §9.7.1).
+  receipts, unsaved receipt); fuzzing: `fuzz_receipt`.
 
 ### G8. A compromise stays local
 
@@ -395,8 +390,7 @@ key leak later.
 
 * **Controls:** a **setup window**: an unprovisioned compute advertises only
   for 15 minutes (configurable 1–60) after boot, `reset` or an authorised
-  `OpenSetupWindow()`, never opened over the radio (§2.1, owner's decision,
-  Stage 4); handshake, idle and session timeouts (30 s / 120 s / 10 min); one
+  `OpenSetupWindow()`, never opened over the radio (§2.1); handshake, idle and session timeouts (30 s / 120 s / 10 min); one
   configurator at a time, a second central is refused without disturbing the
   session; the lock is capped at 1 h and reports `retry_after`; Bluetooth is
   switched off once provisioned, so a provisioned compute offers no radio
@@ -425,8 +419,7 @@ key leak later.
   workflows), hardening checks and fuzzing. A `vX.Y.Z` tag runs the whole CI
   again, then attests every `.deb`, the Arch package, every SBOM and
   `SHA256SUMS` with Sigstore build provenance, and creates a **draft**
-  release the owner reviews and publishes (`RELEASE.md`, owner's decision
-  2026-11-29). Every third-party workflow action is pinned by commit SHA;
+  release a maintainer reviews and publishes (`RELEASE.md`). Every third-party workflow action is pinned by commit SHA;
   Dependabot proposes updates for review.
 * **Limit:** `apt` and `pacman` do not check attestations: the person
   installing runs `sha256sum -c` and `gh attestation verify` (RELEASE.md §3).
@@ -451,7 +444,7 @@ Keymaker never needs to know who is in a room, so it must never hold it
   only during the setup window of an unprovisioned compute and is off once
   provisioned, so an installed compute does not reveal its presence over the
   radio.
-* **Rule for later stages:** any field a technician can fill in (an installer
+* **Rule for future changes:** any field a technician can fill in (an installer
   note, a location column) takes a room or asset code, never a resident's
   name; device names stay `Teton-XXXXXX` (R20).
 * **Tests:** `Receipts.ResultsAndExportsCarryOnlyTechnicalFields` fails when a
@@ -465,7 +458,7 @@ Keymaker never needs to know who is in a room, so it must never hold it
   network. That breaks "each device its own trust boundary" for the site's
   network (R17). Keymaker refuses enterprise (802.1X) networks in v1 (they are
   reported as `enterprise` and answered with `unsupported_security`).
-* **Controls (owner's decision 2026-11-30):** deployment requirements in
+* **Controls:** deployment requirements in
   `COMPUTE.md` §5.6: Teton devices on their own SSID or VLAN, isolated from
   clinical systems, and per-device passphrases where the site's Wi-Fi offers
   them (works today: the technician types each compute's passphrase).
@@ -499,7 +492,7 @@ Keymaker never needs to know who is in a room, so it must never hold it
   receives `finish` after a signed success in the same session; a pending
   connection is rolled back after the 5-minute fail-safe or a reboot; a
   configurator that lost the link reconnects and confirms with `get_result`
-  (§7.4, §7.6; Matter-inspired, owner's decision 2026-11-29).
+  (§7.4, §7.6; Matter-inspired).
 * **Tests:** `Compute.FinishWithoutFetchingTheResultDoesNotCommit`,
   `Compute.LinkLostBeforeFinishKeepsTheConnectionThenRollsBack`,
   `Compute.RebootDuringTheFailSafeRollsBack`,
@@ -609,30 +602,30 @@ Severity combines likelihood and impact for a production deployment: **High**
 needs a decision before v1.0.0, **Medium** before production, **Low** is
 accepted with monitoring.
 
-| ID | Risk | Severity | Current state | Proposed treatment | Decision |
+| ID | Risk | Severity | Current state | Proposed treatment | Status |
 |---|---|---|---|---|---|
-| R1 | A stolen SPAKE2+ record yields the code by offline brute force | **Medium** (was High) | scrypt N = 2^17, r = 8, p = 1 and 10-digit codes: about a GPU-month per device | keep the record out of reach (R5) | **decided** 2026-11-28 (scrypt instead of Argon2id: Ubuntu 24.04 has OpenSSL 3.0); treated |
-| R2 | Anyone holding a setup card can provision that compute | **Medium** (was High; the code is off the installed device since R16) | the setup code is the only authorisation in v1 | technician certificates: specified in `PROTOCOL.md` §16 (an operator technician CA, a signature over TH after `auth_ok`, `technician_required`, the technician in the receipt, a forward-only clock for validity); one new message, no handshake change | **decided** 2026-11-30: designed only, not built (owner) |
-| R3 | Unprovisioned computes accept sessions indefinitely | **Low** (was Medium) | 15-minute setup window after boot, `reset` or an authorised `OpenSetupWindow()`; never over the radio | — | **decided**, built in Stage 4 |
-| R4 | An `offline` or relocated compute can only return to provisioning through local administration | **Medium** (operational) | `keymaker-compute reset` / `open-window`, root or `keymaker-admin` only; no button, and the catalogue no longer suggests one | reset through authenticated fleet management, or while offline only in a technician-certificate session (`PROTOCOL.md` §16); never a button or power-cycle pattern | **decided** 2026-11-30: designed with R2, not built |
-| R5 | Device key, record and counter are software files; storage access copies them | **Medium** | the device key may live in a TPM or token: `device.key.uri` holds an OpenSSL store URI (`handle:…` with tpm2-openssl, `pkcs11:…`), loaded without ever prompting, with the key checked against the certificate; a key file remains the demo default | provision computes with a TPM key (`keymaker-compute enroll --key-uri`); record sealed by the TPM; encrypted storage; TPM monotonic counter (`COMPUTE.md` §7.1) | **built** 2026-11-30 (key URIs); TPM hardware for production |
+| R1 | A stolen SPAKE2+ record yields the code by offline brute force | **Medium** | scrypt N = 2^17, r = 8, p = 1 and 10-digit codes: about a GPU-month per device | keep the record out of reach (R5); delete the record once provisioned; for new batches, a high-entropy secret on the card replacing the 10-digit code (both designed, §17; the second is frozen at manufacture, §16) | treated |
+| R2 | Anyone holding a setup card can provision that compute | **Medium** | the setup code is the only authorisation in v1 | technician certificates: specified in `PROTOCOL.md` §16 (an operator technician CA, a signature over TH after `auth_ok`, `technician_required`, the technician in the receipt, a forward-only clock for validity); one new message, no handshake change | designed (`PROTOCOL.md` §16) |
+| R3 | Unprovisioned computes accept sessions indefinitely | **Low** | 15-minute setup window after boot, `reset` or an authorised `OpenSetupWindow()`; never over the radio | — | built |
+| R4 | An `offline` or relocated compute can only return to provisioning through local administration | **Medium** (operational) | `keymaker-compute reset` / `open-window`, root or `keymaker-admin` only; no button, and the catalogue no longer suggests one | reset through authenticated fleet management, or while offline only in a technician-certificate session (`PROTOCOL.md` §16); never a button or power-cycle pattern | designed with R2 |
+| R5 | Device key, record and counter are software files; storage access copies them | **Medium** | the device key may live in a TPM or token: `device.key.uri` holds an OpenSSL store URI (`handle:…` with tpm2-openssl, `pkcs11:…`), loaded without ever prompting, with the key checked against the certificate; a key file remains the demo default | provision computes with a TPM key (`keymaker-compute enroll --key-uri`); record sealed by the TPM; encrypted storage; TPM monotonic counter (`COMPUTE.md` §7.1) | key URIs built; TPM hardware for production |
 | R6 | Demo CA private key is public | **Low** (demo only) | intended: in `demo/pki/` and, for lab factory stations, in the separate `keymaker-demo-factory` package (never in `keymaker`, CI checks; RELEASE.md §2.1) | production CA in an HSM | production |
 | R7 | Denial of service by jamming, holding the session slot or triggering the lock | **Low** | timeouts, setup window, 1 h lock cap, `retry_after` | jamming cannot be prevented | accepted |
 | R8 | Metadata visible: sessions, timing, compute ID, coarse record sizes | **Low** | padding to 256-byte blocks; advertising only during the setup window | optionally omit the device name from advertisements | accepted |
 | R9 | Changing site Wi-Fi credentials requires visiting every compute | **Medium** (operational) | re-provision after `reset` | v2: authenticated reconfiguration over the site network; R4 meanwhile | v2 |
 | R10 | Revocation does not reach offline computes or configurators automatically | **Low** in v1 | configurator denylist shipped with keymaker | part of R2's design if technician certificates are adopted | with R2 |
-| R11 | If the factory keeps setup codes, that list is a single point of compromise | **Low** | Keymaker never stores a code: the factory writes it once into `setup-card.txt` for printing and says to delete the directory | a lost card means re-personalising the compute | **decided** 2026-11-30: never keep codes (owner) |
-| R12 | Platform assumptions unverified on hardware | **Low** (was Medium) | verified on two Pi 5s (2026-11-29): Just Works with LE Secure Connections, no bond kept, MTU 517, WPA3-SAE with PMF; Secure Connections Only proved unusable (R22) | `btmon` evidence of link encryption and the 16-byte key | Stage 7 |
-| R13 | Installed packages are not checked automatically | **Low** (was Medium) | Sigstore build-provenance attestations, `SHA256SUMS` and SBOMs for every package; draft releases reviewed by the owner; SHA-pinned actions | a signed apt repository if packages are distributed beyond the lab | **decided** 2026-11-29, built in Stage 6 |
+| R11 | If the factory keeps setup codes, that list is a single point of compromise | **Low** | Keymaker never stores a code: the factory writes it once into `setup-card.txt` for printing and says to delete the directory | a lost card means re-personalising the compute | policy: never keep codes |
+| R12 | Platform assumptions unverified on hardware | **Low** | Just Works with LE Secure Connections, no bond kept, MTU 517 and WPA3-SAE with PMF work on Raspberry Pi 5; Secure Connections Only mode is unusable (R22) | `btmon` evidence of link encryption and the 16-byte key | hardware evidence (`docs/EVIDENCE.md`) |
+| R13 | Installed packages are not checked automatically | **Low** | Sigstore build-provenance attestations, `SHA256SUMS` and SBOMs for every package; draft releases reviewed by a maintainer; SHA-pinned actions | a signed apt repository if packages are distributed beyond the lab | built |
 | R14 | NetworkManager stores the site password at rest (root-only, plain text) | **Low** alone; its impact is R17 | standard Linux behaviour | encrypted storage (R5, R19) | accepted |
-| R15 | SPAKE2+ is not FIPS-approved | **Low** | deliberate trade-off | none | decided |
-| R16 | The setup code printed on the outside of an installed compute is readable by anyone in the room | **Low** (was High) | the device label carries only `TETON:1;ID=…;`; the code is on a removable setup card that ships with the compute and leaves with the installer (`PROTOCOL.md` §10); scanning the device label is refused with "scan the setup card"; `factory personalize` writes `device-label.txt` and `setup-card.txt` | — | **decided and built** 2026-11-30 (owner: removable card) |
-| R17 | Every compute on a site holds the same site Wi-Fi password, so one compromised compute gives network access | **High** (contained by the requirements) | WPA2/WPA3-Personal only; deployment requirements in `COMPUTE.md` §5.6: Teton devices on their own SSID or VLAN, isolated from clinical systems, per-device passphrases where the Wi-Fi offers them | 802.1X EAP-TLS with each compute's own certificate, specified in `PROTOCOL.md` §17 | **decided** 2026-11-30: requirements now, EAP-TLS designed only (owner) |
-| R18 | Factory partners see device private keys and setup codes during personalisation | **Medium** (was High) | `keymaker-compute enroll` makes the key on the compute (file or TPM) and outputs a certificate request; `factory personalize --csr` checks its signature and signs it without ever seeing a key; the station still draws and prints the code (R11) | CA signing as an authenticated, rate-limited, logged service; reconcile issued serials against shipped devices; the older station-generated flow stays for the demo | **built** 2026-11-30 |
-| R19 | Exposed local interfaces (SD card, USB, serial console, network boot) let brief access copy keys or bypass protections | **High** for production | `keymaker-compute-audit` (in `teton-compute`) reports a key file instead of a TPM key, unencrypted storage, a serial console or login, USB or network boot, unsigned boot, SSH password login, a shared Wi-Fi password, and the demo identity; checklist in `COMPUTE.md` §7.2 | the physical measures themselves: enclosure, OS image with encrypted storage and signed boot | **built** 2026-11-30 (audit); production (platform) |
-| R20 | Personal or clinical data could creep into names, notes, receipts or logs in later stages | **Low** (was Medium) | none exists; `Receipts.ResultsAndExportsCarryOnlyTechnicalFields` fails if a result field or CSV column is added without review | G13's rule | **built** 2026-11-30 (test) |
-| R21 | Release trust rests on GitHub: a compromised maintainer account, workflow or action could produce packages that verify as genuine | **Medium** | SHA-pinned actions, Dependabot updates reviewed, draft releases, CodeQL on workflows; the publish job runs in the `release` environment, which waits for the owner's approval once required reviewers are set | the owner's repository settings: two-factor authentication, branch protection with required CI and review, protected `v*` tags, required reviewers on `release` (`RELEASE.md` §1.3) | **built** 2026-11-30 (workflow); settings by the owner |
-| R22 | The compute cannot refuse LE Legacy Pairing (`SecureConnections = on`, not `only`), so a central that pairs that way gets a link a recording can decrypt | **Low** | keymaker always pairs with Secure Connections; the protocol never relies on the link layer | none: L2 and L3 protect credentials and the code regardless | **decided** 2026-11-29 (owner, option A) |
+| R15 | SPAKE2+ is not FIPS-approved | **Low** | deliberate trade-off | none | accepted |
+| R16 | The setup code printed on the outside of an installed compute is readable by anyone in the room | **Low** | the device label carries only `TETON:1;ID=…;`; the code is on a removable setup card that ships with the compute and leaves with the installer (`PROTOCOL.md` §10); scanning the device label is refused with "scan the setup card"; `factory personalize` writes `device-label.txt` and `setup-card.txt` | — | built |
+| R17 | Every compute on a site holds the same site Wi-Fi password, so one compromised compute gives network access | **High** (contained by the requirements) | WPA2/WPA3-Personal only; deployment requirements in `COMPUTE.md` §5.6: Teton devices on their own SSID or VLAN, isolated from clinical systems, per-device passphrases where the Wi-Fi offers them | per-device credentials carried in `set_wifi`: per-device passphrases (today), DPP Connectors where the site's access points run DPP network access (`DESIGN.md` §2.3; needs DPP key management in the compute's Wi-Fi driver), 802.1X EAP-TLS with each compute's own certificate, specified in `PROTOCOL.md` §17 | requirements in force; EAP-TLS designed (`PROTOCOL.md` §17) |
+| R18 | Factory partners see device private keys and setup codes during personalisation | **Medium** | `keymaker-compute enroll` makes the key on the compute (file or TPM) and outputs a certificate request; `factory personalize --csr` checks its signature and signs it without ever seeing a key; the station still draws and prints the code (R11) | CA signing as an authenticated, rate-limited, logged service; reconcile issued serials against shipped devices; the older station-generated flow stays for the demo | built |
+| R19 | Exposed local interfaces (SD card, USB, serial console, network boot) let brief access copy keys or bypass protections | **High** for production | `keymaker-compute-audit` (in `teton-compute`) reports a key file instead of a TPM key, unencrypted storage, a serial console or login, USB or network boot, unsigned boot, SSH password login, a shared Wi-Fi password, and the demo identity; checklist in `COMPUTE.md` §7.2 | the physical measures themselves: enclosure, OS image with encrypted storage and signed boot | audit built; platform measures for production |
+| R20 | Personal or clinical data could creep into names, notes, receipts or logs in future changes | **Low** | none exists; `Receipts.ResultsAndExportsCarryOnlyTechnicalFields` fails if a result field or CSV column is added without review | G13's rule | built (test) |
+| R21 | Release trust rests on GitHub: a compromised maintainer account, workflow or action could produce packages that verify as genuine | **Medium** | SHA-pinned actions, Dependabot updates reviewed, draft releases, CodeQL on workflows; the publish job runs in the `release` environment, which waits for a maintainer's approval once required reviewers are set | repository settings: two-factor authentication, branch protection with required CI and review, protected `v*` tags, required reviewers on `release` (`RELEASE.md` §1.3) | workflow gate built; repository settings by the maintainers |
+| R22 | The compute cannot refuse LE Legacy Pairing (`SecureConnections = on`, not `only`), so a central that pairs that way gets a link a recording can decrypt | **Low** | keymaker always pairs with Secure Connections; the protocol never relies on the link layer | none: L2 and L3 protect credentials and the code regardless | accepted |
 | R23 | A receipt's `received_at` is not signed | **Low** | the compute has no clock, the configurator no key; editing it only moves the certificate validity check | none | accepted |
 
 ---
@@ -644,19 +637,18 @@ accepted with monitoring.
 | Independent reference implementation | a separate Python implementation (own P-256 arithmetic, checked against the RFC 9383 vector) produces the same bytes as the C++ for every derivation and message; the Python hardware client provisions the real C++ agent | `tests/vectors/`, `Vectors.*`, `Spake2Plus.Rfc9383TestVector`, `Compute.PythonConfiguratorOverSim` |
 | Attack tests | one test per attack in section 6 | `tests/unit/test_session.cpp`, `test_spake2plus.cpp`, `test_compute*.cpp`, `test_receipts.cpp` |
 | End-to-end | full provisioning over sockets at MTU 23, air capture searched for secrets, a fake compute receives only M1; the CLI (wizard, JSON mode, `--loop`, receipts, CSV) and the GUI's driver against the real keymaker and compute agent | `test_e2e.cpp`, `Cli.EndToEnd`, `Gui.Driver`, CI air-capture check |
-| Test count | 121 GoogleTest tests, 2 on a private D-Bus, 3 Python end-to-end harnesses (125 ctest entries) | `ctest --preset release` |
+| Test count | 122 GoogleTest tests, 2 on a private D-Bus, 3 Python end-to-end harnesses (126 ctest entries) | `ctest --preset release` |
 | Fuzzing | 9 libFuzzer targets, including two that get past the encryption and fuzz the parsers behind it, and one for receipts | `fuzz/`, CI 60 s per target |
 | Sanitizers | AddressSanitizer, UndefinedBehaviorSanitizer, ThreadSanitizer on every test | CMake presets, CI |
 | Static analysis | clang-tidy with every enabled check an error; Clang Safe Buffers; CodeQL security-extended on C/C++, Python and workflows | `.clang-tidy`, `cmake/KeymakerSafety.cmake`, `.github/workflows/codeql.yml` |
 | Hardening check | stack protector, CET / BTI+PAC landing pads in Keymaker's own code, RELRO, PIE, FORTIFY verified in the binary | `scripts/check-hardening.sh`, CI |
 | Release integrity | attestations and checksums for every package; tag must equal the project version | `.github/workflows/release.yml`, `RELEASE.md` §3 |
-| Hardware evidence | two Pi 5s (Stage 3, 4, 5 and 6 tests: lockout, WPA3, retry, commit, reset, no bond kept, batches, receipts) and an Arch laptop (GUI) | `COMPUTE.md` §14.1, `CONFIGURATOR.md` §8.1, §9.7.1, §10.5 |
-| Hardware evidence (planned) | `btmon` trace of LE Secure Connections pairing and encryption; an unencrypted write refused; no secrets in JSON mode, D-Bus, the state file or the journal | Stage 7 |
+| Security evidence | automated: no secret in the journal, the D-Bus status or the state file over a whole session. On hardware, by hand with standard tools: `btmon` traces of LE Secure Connections pairing, key size and encryption before any data, an unencrypted write refused, the journal, D-Bus traffic, state files and process arguments searched for every secret, lockout and rollback | `docs/EVIDENCE.md`, `Compute.NoSecretReachesTheJournalTheStatusServiceOrTheStateFile` |
 | Review | every change to a control or invariant is checked against this document | section 13 |
 
 **Known gaps in assurance:** a TPM-held key is tested through the same OpenSSL store
-path with a `file:` URI, not on a TPM (R5); link-layer controls (§2.5) cannot be tested on the simulated link and have
-hardware results but no `btmon` evidence yet (Stage 7); the security of
+path with a `file:` URI, not on a TPM (R5); link-layer controls (§2.5) cannot be tested on the simulated link; their
+evidence is the hardware procedure of `docs/EVIDENCE.md`; the security of
 OpenSSL, BlueZ and the kernel is assumed (AS5), not tested; nothing checks
 that installed packages were verified (R13).
 
@@ -668,9 +660,11 @@ that installed packages were verified (R13).
   secret's life cycle (section 9) updates this document in the same change, and
   `PROTOCOL.md` §15 if the threat summary changes.
 * Every new attack test is listed under its goal in section 6.
-* When a **pending** decision in section 11 is made, its row moves to the
-  relevant goal as a control, or stays as an accepted risk with the reason.
+* When a risk in section 11 is treated, its row moves to the relevant goal as
+  a control, or stays as an accepted risk with the reason.
 * Re-read the whole model before each release.
+* `docs/COMPLIANCE.md` maps this model to GDPR, HIPAA, SOC 2, Cyber
+  Essentials and US law; keep the two in step.
 
 ---
 
@@ -682,7 +676,7 @@ that installed packages were verified (R13).
 |---|---|
 | Brief, opportunistic access in semi-monitored rooms must not be enough to open the device, plug something in, or trigger a mode that bypasses protections | AS1, A9, G15. A provisioned compute has no radio provisioning mode, no button, and reset needs an administrator. The code is not on the device (R16). Gaps: local interfaces (R19, audited), and reopening an installed compute (R4, designed with technician certificates, never a button) |
 | More capable attackers with tools and time are possible; trust must come from the architecture | A4 and A2: the certificate plus SPAKE2+ record requirement (G2), per-device secrets (G8), forward secrecy (G6), a memory-hard record (R1). What storage access gives away: `COMPUTE.md` §7.1 |
-| The supply chain can be manipulated | A8, A10, AS11, AS12: CI gates, CodeQL, SBOMs, attestations and SHA-pinned actions today (G12); keys generated on the device (R18) and a release approval gate (R21) built; the owner's GitHub settings (R21) and an authenticated CA signing service open |
+| The supply chain can be manipulated | A8, A10, AS11, AS12: CI gates, CodeQL, SBOMs, attestations and SHA-pinned actions today (G12); keys generated on the device (R18) and a release approval gate (R21) built; the maintainers' GitHub settings (R21) and an authenticated CA signing service open |
 | Fleet effects: one compromised unit must not grant access to other devices, data or the wider system | G8: no fleet-wide secret on any device; the salt includes the device ID. Gap: the shared site Wi-Fi password (R17) |
 | Privacy: devices must not hold identifying or clinical information, even if fully compromised | G13: Keymaker handles none; Bluetooth is off once provisioned; rule for later stages (R20) |
 
@@ -694,4 +688,133 @@ that installed packages were verified (R13).
 | **Assume physical access is possible** | Persistent lockout survives power cycles and `reset`; setup window only while unprovisioned; no radio provisioning once provisioned; no button; the attempt counter is fail-closed | R19 (platform), R4 (designed), R5 (TPM hardware) |
 | **Each device as its own trust boundary** | Per-device key, certificate, code and record; a CA leak alone yields no credentials; the compute authenticates every session from scratch | R17 (the shared site password) |
 | **Integrate safely** | No cloud, no inbound service, nothing running on the site network during provisioning; the compute keeps a network only once the technician confirmed it (G16); IT chooses the credentials; signed receipts and the CSV export let IT audit what joined; the compute application integrates through a read-only status interface | an IT-facing one-page summary (network requirements: `COMPUTE.md` §5.6; files and privileges: §7, §9) |
-| **Prefer transparency over obscurity** | Public specification and threat model; standard algorithms (RFC 9383, scrypt RFC 7914, AES-GCM, ECDSA P-256); an independent reference implementation; demo keys public; attested builds from a public workflow; nothing relies on being hidden | `SECURITY.md` with a disclosure route (Stage 8) |
+| **Prefer transparency over obscurity** | Public specification and threat model; standard algorithms (RFC 9383, scrypt RFC 7914, AES-GCM, ECDSA P-256); an independent reference implementation; demo keys public; attested builds from a public workflow; nothing relies on being hidden | — (disclosure route in `SECURITY.md`) |
+
+---
+
+## 15. An attacker's view
+
+The cryptography is the hard part to break. The realistic ways in go around
+it: through the setup card, the compute's storage, people, the factory and
+the software underneath. Easiest first, for the current design:
+
+| # | Attack | Attacker needs | What they get | Effort | Status |
+|---|---|---|---|---|---|
+| 1 | Pull an exposed SD card and read it | a minute of physical access (A9 → A4) | the site Wi-Fi password, so they can join the site network (R14, R17); the device key, to impersonate that compute (R5); the SPAKE2+ record, brute-forced to the code in about a GPU-month (R1) | Low | open for production (R19, audited by `keymaker-compute-audit`); the most damaging cheap attack |
+| 2 | Get hold of a setup card | access to the compute's box before installation, or a card the installer kept | provision that compute onto their own network during its setup window, or deny service | Low | the code is not on the installed compute (R16, built); any card holder may provision (R2, technician certificates designed) |
+| 3 | Compromised technician laptop (malware, a fake `keymaker`) | code running on the laptop while it is in use | every Wi-Fi password the technician types | Medium | assumed away (AS2); attested releases (G12) against a fake binary; per-device credentials (R17) limit what leaks |
+| 4 | Former or rogue technician | setup cards they kept | provision those computes; no per-person revocation | Low | R2, R10 (designed) |
+| 5 | Factory insider | access to the personalisation station | the setup codes while cards are printed; in the station-generated demo flow, device keys too | Medium | keys made on the compute (R18, built); codes never kept (R11, policy) |
+| 6 | Bug in BlueZ, the kernel's Bluetooth stack or OpenSSL | radio range while the compute advertises | possibly code execution before any authentication | High (needs an unknown vulnerability) | assumed (AS5); Bluetooth runs only during the 15-minute setup window of an unprovisioned compute (R3); keep packages patched |
+| 7 | A production compute shipped with the demo identity or demo CA | a release or factory mistake | anyone can make "genuine" certificates; with attack 1 they can fully impersonate a compute | Mistake | `keymaker` never carries a CA key (CI check); `keymaker-compute-audit` reports the demo identity; a production `teton-compute` must not ship it (R6) |
+| 8 | Weak randomness on the compute | a platform fault | predictable keys and IVs | Unlikely | assumed (AS4); OpenSSL seeds from the kernel's `getrandom`, which waits until the kernel pool is ready |
+| 9 | Evil twin access point after provisioning | the site Wi-Fi password (from attack 1 or an insider) | an access point the compute joins, to watch or alter its traffic | Medium | outside Keymaker; per-device credentials (R17) and authenticated, encrypted application traffic |
+| 10 | Denial of service | radio range | jamming, holding the single session slot, triggering the lock (up to 1 hour) | Low | accepted (R7); bounded by the setup window |
+
+**Attacks that do not work.**
+
+| Attack | Why it fails |
+|---|---|
+| Record the radio, crack it later | two layers of encryption with fresh keys every session; nothing in a recording lets anyone test a code guess (G5, G6) |
+| Guess the code over the air | one guess per connection, then a persistent lockout from 30 s doubling to 1 hour: at most about 8,760 guesses a year out of 10^10 codes, and only while a setup window is open |
+| Man in the middle | the certificate check, the transcript signature and the SPAKE2+ confirmations all fail; at most the attacker cuts the connection (G2) |
+| Fake compute to collect passwords | needs a Teton-signed key and that compute's record; a CA leak or a card alone is not enough |
+| Replay, tamper with or reorder records | counters, transcript-bound keys and authentication tags (G4) |
+| Timing attacks on the key exchange | constant-time point multiplication and secret-safe big numbers in OpenSSL |
+| Forge a receipt | needs the device's private key (G7), unless attack 1 or 5 happened |
+| Downgrade Bluetooth to legacy pairing | `keymaker` always pairs with Secure Connections; a legacy link still shows only Keymaker's ciphertext (R22) |
+
+**The pattern.** Every attack that works reaches a secret kept somewhere
+reachable (the storage, a card, the laptop), a person who is not individually
+identified, or the platform underneath. None breaks the protocol. The fixes
+that buy the most, in order:
+
+1. **R19 + R5, close the storage:** an enclosure over the card and ports, the
+   key in a TPM, encrypted storage. This stops attack 1.
+2. **R17, per-device site credentials:** then even attack 1 or 3 does not
+   open the whole site network.
+3. **R2 + R10, technician authorisation:** stops attacks 2 and 4.
+4. **Release discipline (R6, R21):** no demo identity in production, protected
+   release settings.
+
+This analysis is the project's own. Before production, the protocol and the
+compute agent should have an external review or penetration test.
+
+---
+
+## 16. Fixing for production: what freezes at manufacture
+
+Most open items can be fixed later by a software update. Some are frozen into
+every compute when it leaves the factory, and no update reaches back into a
+device that has shipped; those must be decided before the first production
+batch.
+
+| Kind | Examples | Fixable after units ship? |
+|---|---|---|
+| **A. Frozen at manufacture** | the TPM, the enclosure, what is printed on the card, where the key is made, how the record is derived | no: only new batches get the fix, or units are recalled and re-personalised |
+| **B. Protocol** | technician certificates, new credential types | yes, through versioning; unprovisioned stock runs whatever software it shipped with until it is provisioned and updated |
+| **C. Software and operations** | the compute agent, the configurator, deployment rules | yes, at any time, given a trustworthy update channel |
+
+| Risk | Production fix | Kind | After shipping? |
+|---|---|---|---|
+| R1 record brute-forceable | scrypt and 10-digit codes (built); delete the record once provisioned (§17); a high-entropy secret on the card for new batches (§17) | C (deletion), A + B (secret) | deletion: yes, by update. Secret: no, the record is derived at the factory from a code the device never stores, so shipped units keep theirs. **Decide the secret before production** |
+| R16 code readable on the device | the code on a removable card (built) | A | the physical card. **Decided** |
+| R18 the factory sees keys | key made on the compute (built; TPM for production) | A | shipped keys stay as they are. **Decide the TPM before production** |
+| R5 / R19 key copyable; exposed interfaces | TPM, encrypted storage, signed boot, enclosure, console and USB / network boot disabled | A (hardware) + C (settings) | hardware no; boot settings and encryption partly by update. **Decide the hardware before production** |
+| R11 the factory keeps codes | never keep them (policy) | Operations | a list that was never kept cannot be created later. **Decided** |
+| R2 / R10 any card holder may provision | technician certificates (`PROTOCOL.md` §16) | B + C | yes, by update; units shipped before it accept code-only provisioning until first provisioned and updated |
+| R3 sessions while unprovisioned | 15-minute setup window (built) | C | yes |
+| R4 returning to provisioning | reset through fleet management, or in a technician-certificate session | C | yes |
+| R17 shared site password | isolated SSID or VLAN and per-device passphrases (today); DPP Connectors or 802.1X later | Operations + B + C | yes: new credential types by update, sites switch by re-provisioning |
+| R9 a password change needs a visit | authenticated reconfiguration over the site network | C | yes (v2) |
+| R13 / R21 the update channel | attested releases (built); a signed apt repository and protected release settings | C | yes, but every other software fix travels through it, so it must exist **before production** |
+| R6 demo identity | a production `teton-compute` without the demo identity; production CA in an HSM | A + C | units shipped with the demo identity must be re-personalised. **Decide before production** |
+
+---
+
+## 17. Removing brute force of the setup code
+
+Two different attacks need different answers. The root cause of both is that
+10 digits are only about 33 bits: a slower key derivation buys time and does
+not remove the problem.
+
+**Online guessing, over the air: closed in practice.** One guess per
+connection, a persistent lockout that survives restarts and `reset`, and the
+setup window (R3) limit an attacker to at most about 8,760 guesses a year at
+the one-hour lock, out of 10^10 codes, and only while a window is open.
+Technician certificates (R2, designed) would make even a correct guess
+insufficient.
+
+**Offline brute force of a stolen record: the remaining gap (R1).** It needs
+a copy of the compute's storage, and costs about a GPU-month per compute
+today. Four measures, of which only the last is built:
+
+| # | Measure | Effect | Limits and cost | When | Status |
+|---|---|---|---|---|---|
+| 1 | Delete the SPAKE2+ record once provisioning is committed | an installed compute has no record to brute-force, and its setup card no longer works | re-provisioning can no longer use the card: `reset` keeps the record today (`PROTOCOL.md` §9), so it needs a replacement path first (R4). Delete only after the technician's `finish`, never while a rollback is possible. Deleting a file on flash does not reliably erase it, so it needs encrypted storage (R19) to hold against a pulled SD card | compute software; reaches shipped units by update | designed |
+| 2 | A high-entropy secret on the card (128 bits in the QR code), **replacing** the 10-digit code | brute force is infeasible in every state, including stock in a warehouse, whatever the key derivation; SPAKE2+ is unchanged, only its input | a scanner, or typing the same secret in full (26 base32 characters for 128 bits, 20 for 100). A short code kept as a fallback would need its own record, and that record would bring R1 back | card, factory and protocol (`PROTOCOL.md` §10): before production | designed |
+| 3 | Seal the record to the compute's TPM and measured boot | a pulled SD card is useless elsewhere | TPM hardware; root on the running compute still sees the record, because SPAKE2+ needs w0 in clear | hardware: before production | for production (R5) |
+| 4 | Memory-hard derivation and a longer code | slows guessing, does not remove it: scrypt with 128 MiB per guess and 10 digits | none further | — | built |
+
+**Recommended for production: 1, 2 and 3.** Measure 2 does the most: with it
+there is nothing to guess in any state, and measure 4 no longer matters.
+Measures 1 and 3 then protect against what a stolen record allows without
+guessing anything: together with the stolen device key, playing that
+compute's side of the handshake to a technician.
+
+| State of the compute | What protects the setup secret |
+|---|---|
+| In the box or warehouse | 2: nothing to guess; 3: the record is sealed |
+| Installed and provisioned | 1: the record is gone |
+| SD card pulled | 3: unreadable on other hardware |
+| Over the air, at any time | SPAKE2+, the lockout and the setup window (built) |
+
+None of these protects the other secrets in the storage: the site Wi-Fi
+password (R14, R17) and the device key (R5) need encrypted storage and a TPM.
+
+**Other guessable secrets.** Site-profile passphrases, if site profiles are
+adopted, can be guessed offline from a stolen file: generate them (six random
+Diceware words are about 77 bits) instead of letting people choose, or encrypt
+profiles to technicians' keys once technician certificates exist. A site's
+WPA2 password can be guessed from a captured handshake, outside Keymaker:
+sites should prefer WPA3, which Keymaker supports, and per-device credentials.

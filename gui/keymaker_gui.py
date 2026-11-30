@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""keymaker-gui: a basic technician GUI for Keymaker (docs/CONFIGURATOR.md §10).
+"""keymaker-gui: a basic technician GUI for Keymaker (docs/CONFIGURATOR.md §9).
 
 Runs `keymaker --json` for each compute and draws its events. It has no
 protocol, crypto or Bluetooth code of its own: the compute only ever talks to

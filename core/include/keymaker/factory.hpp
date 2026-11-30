@@ -4,8 +4,8 @@
 //  * personalize_request(): the compute generated its own key (in its TPM, or
 //    a file) and sent only a certificate request; the station signs it. No
 //    private key ever reaches the station. The production path.
-//  * personalize(): the station generates the key too (the demo's original
-//    flow, owner's decision 2026-11-29); it must delete its copy afterwards.
+//  * personalize(): the station generates the key too (for the demo); it must
+//    delete its copy afterwards.
 // Either way the station draws the 10-digit setup code, derives the SPAKE2+
 // record, and prints the code once on the removable setup card (R16); it
 // keeps no copy (R11).
