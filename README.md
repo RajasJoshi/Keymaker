@@ -74,8 +74,20 @@ Download the packages from the project's GitHub Releases and check them
 sudo apt install ./teton-compute_<ver>~debian13_arm64.deb     # the compute (Raspberry Pi 5)
 sudo apt install ./keymaker_<ver>~<distro>_<arch>.deb         # the provisioning device (Debian, Ubuntu, Pi OS)
 sudo pacman -U ./keymaker-<ver>-1-x86_64.pkg.tar.zst          # or: the provisioning device (Arch)
-keymaker                                                      # or Keymaker in the applications menu
 ```
+
+Then start the configurator on the provisioning device:
+
+| Start it from | Opens | Several computes |
+|---|---|---|
+| applications menu: **Keymaker** | the technician GUI | the entry's **Several computes (batch)** action |
+| applications menu: **Keymaker (terminal)** | the wizard in a terminal window | the entry's **Several computes (batch)** action |
+| a terminal: `keymaker-gui` | the technician GUI | `keymaker-gui --batch` |
+| a terminal: `keymaker` | the wizard | `keymaker --loop` |
+
+The menu entries come with the `keymaker` package, on any desktop. In the GUI,
+scan or type the setup card, choose the network, type its password, and wait
+for ✔ with the compute's ID, network and IP address.
 
 More: [`docs/GUIDE.md`](docs/GUIDE.md) §3 to §5.
 

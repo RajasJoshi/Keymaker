@@ -494,7 +494,7 @@ barcode-scanner friendly:
 
 | Page | Content |
 |---|---|
-| Start | **One compute** (default) or **Several computes (batch)**. Network (optional): SSID, security (automatic, wpa2, wpa3, wpa2/wpa3, open), country. **Setup card**: a hidden field (a scanner types the label and presses Enter, which starts the job). Its eye icon shows what was typed, which helps against typos (§8.1 lesson). Session tally: online / failed so far |
+| Start | **One compute** (default) or **Several computes (batch)**. Network (optional): SSID, security (automatic, wpa2, wpa3, wpa2/wpa3, open), country. **Setup card**: a hidden field (a scanner types the card and presses Enter, which starts the job). Its eye icon shows what was typed, which helps against typos. Session tally: online / failed so far |
 | Working | the steps (looking for the compute, checking it is genuine, connecting) ticked off as events arrive; a spinner; Cancel |
 | Choose network | the networks the compute sees, with signal and security, when no SSID was given |
 | Password | a hidden password field for the network |
