@@ -51,7 +51,7 @@ version of everything; there are no release-candidate tags.
 | Git tag and GitHub Release | `vX.Y.Z`, "Keymaker vX.Y.Z" |
 
 To test the release workflow before a real release, use the next version
-(for example `v0.2.1`) and delete the draft and the tag afterwards if it is
+(for example `v1.0.1`) and delete the draft and the tag afterwards if it is
 not wanted. Every new version upgrades normally with `apt` and `pacman`. The
 wire protocol has its own version (`TETON-PROV-v1`, PROTOCOL.md), which only
 changes with the bytes on the wire.

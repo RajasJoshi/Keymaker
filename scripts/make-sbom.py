@@ -5,8 +5,8 @@
 Run on the machine that built the package, so the versions recorded are the
 ones it was compiled and linked against:
 
-  scripts/make-sbom.py build/release/teton-compute_0.2.0~debian13_arm64.deb > sbom.spdx.json
-  scripts/make-sbom.py packaging/arch/keymaker-0.2.0-1-x86_64.pkg.tar.zst > sbom.spdx.json
+  scripts/make-sbom.py build/release/teton-compute_1.0.0~debian13_arm64.deb > sbom.spdx.json
+  scripts/make-sbom.py packaging/arch/keymaker-1.0.0-1-x86_64.pkg.tar.zst > sbom.spdx.json
 
 Records, as an SpdxDocument holding one software_Sbom (type "build"): the
 package itself (SHA-256, declared licence Apache-2.0); every runtime dependency

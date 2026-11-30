@@ -201,10 +201,11 @@ compute.
 > * Check that the option is active: `ps -o args= -C bluetoothd` on the compute
 >   must show `--noplugin=midi`; if not, `sudo systemctl daemon-reload` and
 >   `sudo systemctl restart bluetooth keymaker-compute`.
-> * If pairing fails on a desktop image, stop the audio services of the logged-in
->   user on both devices and try again: `systemctl --user stop pipewire.socket
->   pipewire-pulse.socket pipewire pipewire-pulse wireplumber`. This also stops
->   sound until they are started again or the device restarts.
+> * On a desktop image, turn off only WirePlumber's Bluetooth MIDI monitor, which
+>   by default creates a MIDI server (WirePlumber 0.5); sound keeps working. As
+>   `/etc/wireplumber/wireplumber.conf.d/90-no-bluez-midi.conf`:
+>   `wireplumber.profiles = { main = { monitor.bluez-midi = disabled } }`, then
+>   restart the device.
 > * To see it in a `btmon` trace, look for service
 >   `03b80e5a-ede8-4b33-a751-6ce34ec4c700` or characteristic
 >   `7772e5db-3868-4112-a1a9-f2669d106bf3`.
