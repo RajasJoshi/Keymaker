@@ -6,47 +6,150 @@
 </p>
 
 **Secure, offline Wi-Fi provisioning for Teton computes over Bluetooth Low Energy.**
-Keymaker brings new computes onto the network; Agent Smith (fleet management)
-looks after them once they are there.
 
-A technician runs the `keymaker` command-line configurator to send Wi-Fi
-credentials to a compute over Bluetooth Low Energy. The two sides run SPAKE2+
-(RFC 9383) with the setup code on the label, so each proves it knows the code
-without revealing anything guessable; the compute also proves it is genuine
-with a device certificate. Credentials travel only inside AES-256-GCM. The
-compute then joins a real WPA2/WPA3 network and returns a signed result.
+A technician runs the `keymaker` configurator (command line or GUI) to send
+Wi-Fi credentials to a compute over Bluetooth Low Energy. The two sides run
+SPAKE2+ (RFC 9383) with the setup code from the compute's removable setup
+card, so each proves it knows the code without revealing anything guessable;
+the compute also proves it is genuine with a device certificate. Credentials
+travel only inside AES-256-GCM. The compute then joins a real WPA2/WPA3
+network and returns a signed result.
+
+> **Demonstration build.** The demo CA key is public and the compute package
+> installs one shared demo identity, so it can be tried by anyone; do not
+> deploy it to real devices as is. Why it is designed this way:
+> [`docs/DESIGN.md`](docs/DESIGN.md). Reporting a vulnerability:
+> [`SECURITY.md`](SECURITY.md).
+
+## How it works
+
+1. **Factory.** Each compute gets its own key, certificate and setup code. The
+   label on the compute carries only its ID; the code is printed on a removable
+   setup card.
+2. **Install.** The compute is powered on and advertises over Bluetooth for 15
+   minutes (the setup window). It has no network yet.
+3. **Connect.** The technician runs `keymaker` (or the GUI) and scans or types
+   the setup card. The two sides prove to each other that they know the code
+   (SPAKE2+), and the compute proves it is genuine with its certificate.
+4. **Choose the network.** The technician picks a Wi-Fi network that the compute
+   can see and types the password, which is sent encrypted.
+5. **Join.** The compute joins the network and returns a signed result. A wrong
+   password can be retried in the same session.
+6. **Confirm.** `keymaker` checks the signature and confirms. Only then does the
+   compute keep the network and turn Bluetooth off; without a confirmation it
+   rolls back after 5 minutes.
+7. **Audit.** The signed result is kept as a receipt that
+   `keymaker verify-receipts` can check offline at any time.
+
+## Quick start
+
+### Without hardware
+
+Needs Clang 19 or newer; packages for each distribution are in
+[`docs/GUIDE.md`](docs/GUIDE.md) §2.
+
+```bash
+cmake --preset release && cmake --build --preset release
+build/release/tests/keymaker_sim_compute         # a simulated compute; prints PORT n
+build/release/cli/keymaker --sim <n>             # in a second terminal
+```
+
+At the prompts: setup card `TETON:1;ID=3F9A2C;CODE=4821390756;`, network
+`StMarys-Devices`, password `Wing4-Clinical!` (all public demo values). You
+should see `✔ Teton-3F9A2C is online on StMarys-Devices` with its IP address. Then
+check the receipt:
+
+```bash
+build/release/cli/keymaker verify-receipts
+```
+
+The simulated compute serves one session and exits; start it again for the next.
+
+### On real devices
+
+Download the packages from the project's GitHub Releases and check them
+([`docs/RELEASE.md`](docs/RELEASE.md) §3), then:
+
+```bash
+sudo apt install ./teton-compute_<ver>~debian13_arm64.deb     # the compute (Raspberry Pi 5)
+sudo apt install ./keymaker_<ver>~<distro>_<arch>.deb         # the provisioning device (Debian, Ubuntu, Pi OS)
+sudo pacman -U ./keymaker-<ver>-1-x86_64.pkg.tar.zst          # or: the provisioning device (Arch)
+```
+
+Then start the configurator on the provisioning device:
+
+| Start it from | Opens | Several computes |
+|---|---|---|
+| applications menu: **Keymaker** | the technician GUI | the entry's **Several computes (batch)** action |
+| applications menu: **Keymaker (terminal)** | the wizard in a terminal window | the entry's **Several computes (batch)** action |
+| a terminal: `keymaker-gui` | the technician GUI | `keymaker-gui --batch` |
+| a terminal: `keymaker` | the wizard | `keymaker --loop` |
+
+The menu entries come with the `keymaker` package, on any desktop. In the GUI,
+scan or type the setup card, choose the network, type its password, and wait
+for ✔ with the compute's ID, network and IP address.
+
+More: [`docs/GUIDE.md`](docs/GUIDE.md) §3 to §5.
+
+## On real hardware
+
+<!-- Uncomment once the photo is in docs/real-world/photos/.
+<p align="center">
+  <img alt="A Teton compute being provisioned with keymaker" src="docs/real-world/photos/setup.jpg" width="720">
+</p>
+-->
+
+Photos and logs from provisioning a Raspberry Pi 5 compute over Bluetooth
+Low Energy: [`docs/real-world/README.md`](docs/real-world/README.md).
 
 ## Components
 
 | Package | Runs on | Purpose |
 |---|---|---|
-| `teton-compute` | each Teton compute (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | BLE provisioning agent (BlueZ + NetworkManager over GDBus / libnm), systemd service, status interface for the compute's own application, common demo identity; `.deb` built by CI (stage 3, verified on two Pi 5s) |
-| `keymaker` | the provisioning device: technician laptop or Pi | `keymaker`: guided command-line configurator (wizard, JSON mode, `--loop` batches, `verify-receipts`, `export-csv`), `keymaker-gui` (GTK 4 technician GUI) and `keymaker factory personalize`; also for Arch Linux (`packaging/arch/`); also `keymaker-provision`, the Python hardware-test client (`.deb` built by CI) |
-| (factory) | factory / demo setup | `keymaker factory personalize`: per-unit key, certificate, setup code, record and label |
+| `teton-compute` | each Teton compute (Ubuntu 24.04 or Raspberry Pi OS 13, amd64 / arm64) | the provisioning agent |
+| `keymaker` | the provisioning device: a technician's laptop or Pi (Debian, Ubuntu, Raspberry Pi OS, Arch) | the configurator |
+| `keymaker-demo-factory` | a lab machine acting as the factory station (**demo only**) | the public demo CA private key, for `keymaker factory personalize` ([`docs/RELEASE.md`](docs/RELEASE.md) §2.1) |
 
-> **Work in progress.** Built in stages; this README is completed in stage 8.
+`teton-compute` contains:
 
-| Stage | Content | Status |
-|---|---|---|
-| 1 | Protocol spec, demo PKI, test vectors | ✅ |
-| 2 | C++23 protocol core, simulated BLE link, safety tooling, CI | ✅ |
-| 3 | Compute agent (BlueZ, NetworkManager), `teton-compute` + `keymaker` `.deb` + SBOMs | ✅ (verified on two Pi 5s) |
-| 4 | Configurator CLI (wizard, JSON mode), factory personalisation, setup window and commit on finish | ✅ (verified on two Pi 5s) |
-| 5 | Batch `--loop`, receipt verification, CSV export (site profiles designed only) | ✅ (verified on two Pi 5s) |
-| 6 | `.deb` + Arch packaging, release workflow (SBOM, attestations), technician GUI | 🔧 built; release and GUI tests pending (`docs/RELEASE.md`) |
-| 7 | Security / failure tests, evidence | ⏳ |
-| 8 | Documentation, release | ⏳ |
+* `keymaker-compute`: the BLE provisioning agent (BlueZ and NetworkManager), a
+  systemd service with a status interface for the compute's own application;
+* `keymaker-compute enroll`: makes the device key on the compute;
+* `keymaker-compute-audit`: a read-only hardening report;
+* the common demo identity.
 
-Technicians on a desktop can use `keymaker-gui`, a basic GTK 4 front end over
-the configurator's JSON mode ([`docs/CONFIGURATOR.md`](docs/CONFIGURATOR.md) §10).
+`keymaker` contains:
 
-Risk-register fixes (2026-11-30, [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md) §11):
-the setup code moved off the compute onto a removable setup card; site
-network requirements contain the shared Wi-Fi password (802.1X EAP-TLS is
-specified in PROTOCOL §17, not built); `keymaker-compute enroll` keeps the private key on the compute
-(the factory signs a certificate request); keys can live in a TPM or token;
-`keymaker-compute-audit` reports exposed storage and ports; technician
-certificates are specified (PROTOCOL §16) but not built.
+* `keymaker`: the command-line wizard, JSON mode, `--loop` batches,
+  `verify-receipts` and `export-csv`;
+* `keymaker-gui`: the GTK 4 window for technicians;
+* `keymaker factory personalize`: signs a compute's certificate request or makes
+  a whole identity, draws the setup code, and writes the device label and the
+  setup card;
+* `keymaker-provision`: an independent Python test client.
+
+## Security highlights
+
+* **No shared secret on the air or in the factory database.** SPAKE2+ with a
+  per-compute 10-digit setup code and a device certificate; credentials only
+  inside AES-256-GCM records; forward secrecy.
+* **The code is not on the installed compute.** The label on the compute
+  carries only its ID; the code is on a removable setup card the installer
+  takes away, and Keymaker keeps no copy.
+* **Keys stay on the compute.** `keymaker-compute enroll` makes the key on the
+  compute (a file, or a TPM or token key) and the factory signs its
+  certificate request.
+* **Bounded guessing.** A persistent attempt counter with a lockout, and a
+  15-minute setup window; the compute never stays on a network the technician
+  did not confirm.
+* **Auditable.** Every result is signed by the compute and kept as a receipt
+  that `keymaker verify-receipts` checks offline.
+* **Supply chain.** Attested releases, SPDX 3.0.1 SBOMs, SHA-pinned CI actions,
+  CodeQL, fuzzing and sanitizers on every change.
+
+Designed but not built: technician certificates (`docs/PROTOCOL.md` §16) and
+802.1X EAP-TLS for site networks (§17). The full model and the remaining risks
+are in [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md).
 
 ## Repository layout
 
@@ -57,43 +160,22 @@ compute/   keymaker_compute (agent core, no GLib) + keymaker-compute daemon (gli
 cli/       keymaker_cli (provisioning engine, message catalogue, receipts) + keymaker program (bluez/: BlueZ central)
 gui/       keymaker-gui: GTK 4 technician GUI over `keymaker --json` (Python)
 packaging/ systemd, sysusers, D-Bus policy, polkit rule, bluetoothd config, menu entries, release notes, CPack (.deb), arch/PKGBUILD
-tests/     GoogleTest suite, reference test vectors, certificate fixtures, hw/ (two-Pi BLE test tools), cli/ (keymaker end to end)
+tests/     GoogleTest suite, reference test vectors, certificate fixtures, sim/ (simulated compute), hw/ (Python BLE test client), cli/ and gui/ (end-to-end harnesses)
 fuzz/      libFuzzer targets, seed generator, smoke runner
 cmake/     compiler warnings, hardening, sanitizers, clang-tidy
 scripts/   check-hardening.sh (verifies the hardening in a built binary), make-sbom.py (SPDX 3.0.1 SBOM for each package)
 demo/pki/  demo root CA (public on purpose)
-docs/      PROTOCOL.md, SECURITY_MODEL.md, PROVISIONING.md, COMPUTE.md, CONFIGURATOR.md, ARCHITECTURE.md, RELEASE.md, CODE_WALKTHROUGH.md, CODE_FLOW.md; assets/ (logo, header, social preview)
+docs/      DESIGN.md, GUIDE.md, PROTOCOL.md, SECURITY_MODEL.md, EVIDENCE.md, COMPLIANCE.md, PROVISIONING.md, COMPUTE.md, CONFIGURATOR.md, ARCHITECTURE.md, RELEASE.md; assets/ (logo, header, social preview); real-world/ (photos and logs)
+.github/   workflows: ci.yml, release.yml, codeql.yml; dependabot.yml (SHA-pinned actions)
 ```
 
 ## Toolchain
 
 C++23 with **Clang 19 or newer** (GCC is not supported; Clang 18 lacks
 `std::expected` with libstdc++), CMake ≥ 3.25, Ninja, OpenSSL 3.0 or newer
-(4.x included),
-nlohmann-json ≥ 3.11, GoogleTest.
-
-Ubuntu 24.04 (amd64 or arm64):
-
-```bash
-sudo apt install -y clang-19 clang-tidy-19 clang-format-19 lld-19 libclang-rt-19-dev \
-    cmake ninja-build libssl-dev nlohmann-json3-dev libgtest-dev python3-cryptography \
-    pkgconf libglib2.0-dev libnm-dev libsystemd-dev dbus dpkg-dev
-export CXX=clang++-19
-```
-
-Arch Linux:
-
-```bash
-sudo pacman -S --needed clang compiler-rt lld cmake ninja openssl nlohmann-json gtest python-cryptography \
-    pkgconf glib2 libnm systemd-libs dbus
-export CXX=clang++
-```
-
-Raspberry Pi OS 13 (Trixie) uses the Debian package names from the Ubuntu line
-(`clang-19` is in Trixie).
-
-Arch ships a newer Clang than CI. If a newer compiler adds a warning that CI
-does not see yet, build with `-DKEYMAKER_WERROR=OFF` and report it.
+(4.x included), nlohmann-json ≥ 3.11, GoogleTest; for the compute agent GLib,
+libnm and libsystemd. Package lists for Ubuntu, Debian, Raspberry Pi OS and
+Arch: [`docs/GUIDE.md`](docs/GUIDE.md) §2.
 
 ## Safety checks
 
@@ -110,44 +192,38 @@ does not see yet, build with `-DKEYMAKER_WERROR=OFF` and report it.
 
 ## Test gate
 
-```bash
-python3 tests/vectors/generate.py --check              # reference vectors unchanged
-
-cmake --preset asan-ubsan && cmake --build --preset asan-ubsan && ctest --preset asan-ubsan
-cmake --preset tsan       && cmake --build --preset tsan       && ctest --preset tsan
-cmake --preset release    && cmake --build --preset release    && ctest --preset release
-scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/compute/keymaker-compute build/release/cli/keymaker
-
-cmake --preset tidy -DBUILD_TESTING=OFF && cmake --build --preset tidy     # zero findings
-
-cmake --preset fuzz && cmake --build --preset fuzz && fuzz/smoke.sh 30     # 30 s per target
-
-# clang-format 19, as pinned by CI (-co also covers files not committed yet)
-git ls-files -co --exclude-standard '*.cpp' '*.hpp' | xargs clang-format-19 --dry-run --Werror
-
-grep -c -e Wing4-Clinical -e 4821390756 build/*/tests/air-capture-*.txt   # every line ends in :0
-```
-
-Every step must pass. Without `clang-format-19` installed (Arch ships only the
-newest), use `uvx --from clang-format==19.1.7 clang-format` in its place.
-
-The end-to-end tests leave `build/<preset>/tests/air-capture-provisioning.txt`
-and `air-capture-rogue-device.txt`: every chunk that crossed the simulated air.
-The last step checks that neither the Wi-Fi password nor the setup code
-appears in them.
+`docs/GUIDE.md` §6 has the full check that CI runs on every change:
+reference vectors, ASan/UBSan, TSan and release builds with all 126 tests,
+the hardening check, clang-tidy, the fuzzers, clang-format, and the
+air-capture check that neither the Wi-Fi password nor the setup code ever
+crosses the simulated air.
 
 ## Documents
 
-* Protocol: [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
-* Security model (assets, adversaries, goals and their tests, risk register): [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md)
-* Code flow (Mermaid): [`docs/CODE_FLOW.md`](docs/CODE_FLOW.md)
-* Code walkthrough: [`docs/CODE_WALKTHROUGH.md`](docs/CODE_WALKTHROUGH.md)
-* Provisioning end to end, encryption, scaling: [`docs/PROVISIONING.md`](docs/PROVISIONING.md)
-* Compute agent (design, files, privileges, packaging, two-Pi test): [`docs/COMPUTE.md`](docs/COMPUTE.md)
-* Configurator (`keymaker`: engine, JSON mode, BlueZ, factory): [`docs/CONFIGURATOR.md`](docs/CONFIGURATOR.md)
+**Start here**
+* Architecture writeup (design choices, data flow, security, why BLE, credentials in transit, scaling to 200 devices): [`docs/DESIGN.md`](docs/DESIGN.md)
+* Setup, usage and testing (including a five-minute demo without hardware): [`docs/GUIDE.md`](docs/GUIDE.md)
+
+**Design and security**
+* Reporting a vulnerability (private route, scope, response times): [`SECURITY.md`](SECURITY.md)
+* Protocol (normative wire specification, threat table): [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
+* Security model (assets, adversaries, goals and their tests, invariants, risk register): [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md)
+* Security evidence (what is proved where, and the hardware procedure): [`docs/EVIDENCE.md`](docs/EVIDENCE.md)
+* Compliance mapping (GDPR, HIPAA, SOC 2, Cyber Essentials, US law): [`docs/COMPLIANCE.md`](docs/COMPLIANCE.md)
+* Provisioning end to end, how credentials stay encrypted, scaling: [`docs/PROVISIONING.md`](docs/PROVISIONING.md)
 * Front ends and integration with the compute application: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-* Releases (checking attestations, installing, desktop launcher): [`docs/RELEASE.md`](docs/RELEASE.md)
-* Demo keys (public on purpose): [`demo/pki/`](demo/pki/README.md)
-* Test vectors: [`tests/vectors/`](tests/vectors/README.md)
+
+**Components and operation**
+* Compute agent (design, files, secrets at rest, privileges, network requirements, hardening audit, packaging, tests): [`docs/COMPUTE.md`](docs/COMPUTE.md)
+* Configurator (`keymaker`: engine, JSON mode, BlueZ, factory, batches, receipts, GUI): [`docs/CONFIGURATOR.md`](docs/CONFIGURATOR.md)
+* Releases (packages, checking attestations, installing, the demo factory key, desktop launcher): [`docs/RELEASE.md`](docs/RELEASE.md)
+* Release notes template (filled in by the release workflow): [`packaging/release-notes.md`](packaging/release-notes.md)
+
+**Code and tests**
+* Test vectors and the independent Python reference: [`tests/vectors/README.md`](tests/vectors/README.md)
+* Negative-test certificates: [`tests/fixtures/README.md`](tests/fixtures/README.md)
+* Demo PKI (public on purpose): [`demo/pki/README.md`](demo/pki/README.md)
+* Photos and logs from real hardware: [`docs/real-world/README.md`](docs/real-world/README.md)
+* Brand assets (logo, header, social preview): [`docs/assets/README.md`](docs/assets/README.md)
 
 License: Apache-2.0.

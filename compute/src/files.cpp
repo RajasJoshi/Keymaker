@@ -290,7 +290,7 @@ Result<PersistentState> FileStateStore::load() {
     st.state = *state;
     auto uuid = get_opt_string(*j, "connection_uuid", path_);
     auto country = get_opt_string(*j, "country", path_);
-    auto pending = get_opt_string(*j, "pending_uuid", path_); // absent in files from before Stage 4
+    auto pending = get_opt_string(*j, "pending_uuid", path_); // optional: only while a result is pending
     for (const auto* field : {&uuid, &country, &pending}) {
         if (!*field) {
             return fail(field->error());

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The GUI's JobDriver against the real keymaker and compute agent (CONFIGURATOR §10.4).
+"""The GUI's JobDriver against the real keymaker and compute agent (CONFIGURATOR §9.4).
 
     run_gui_driver.py <keymaker> <keymaker_sim_compute>
 

@@ -43,7 +43,7 @@ std::array<std::uint8_t, 4> direction_tag(Direction d) {
 }
 
 /// AAD = label || "|record|" || direction tag || u64be(n) || TH. The counter is
-/// authenticated here because the IV is random and no longer encodes it.
+/// authenticated here because the IV is random and does not encode it.
 Bytes record_aad(Direction d, std::uint64_t n, const Hash& th) {
     Bytes aad(kLabel.begin(), kLabel.end());
     constexpr std::string_view kRecord = "|record|";

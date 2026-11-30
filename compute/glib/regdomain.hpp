@@ -1,4 +1,4 @@
-// Wi-Fi regulatory domain (PROTOCOL §7.2 country, COMPUTE.md §5.4, §14 Q3).
+// Wi-Fi regulatory domain (PROTOCOL §7.2 country, COMPUTE.md §5.4).
 #pragma once
 
 #include "keymaker/error.hpp"

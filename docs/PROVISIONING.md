@@ -4,23 +4,8 @@ This document follows one Teton compute from the factory to an audited
 install, explains how the Wi-Fi credentials stay encrypted on the way, and
 looks at what changes when you do it for hundreds or thousands of computes.
 
-`docs/PROTOCOL.md` is the normative spec and `docs/CODE_WALKTHROUGH.md`
-explains the code. This document is the operational view.
-
-## What exists today
-
-| Step | Where it lives | Status |
-|---|---|---|
-| Handshake, encrypted channel, requests, signed result | `keymaker_core` (Stage 2) | done, tested, running over the simulated radio |
-| BLE peripheral (BlueZ), NetworkManager, attempt-counter file, status interface, `.deb` | compute agent (Stage 3, `docs/COMPUTE.md`) | done, verified on two Raspberry Pi 5s |
-| CLI configurator, `factory personalize` | Stage 4 (`docs/CONFIGURATOR.md`) | done, verified on two Raspberry Pi 5s |
-| CSV export, `verify-receipts`, `--loop` | Stage 5 (`docs/CONFIGURATOR.md` §9) | done, verified on two Raspberry Pi 5s |
-| Site profiles in the CLI | `docs/CONFIGURATOR.md` §9.1 | designed, left out of the demo (owner's decision 2026-11-29); format and crypto in the core |
-
-Timing figures marked *estimate* are to be measured on a Raspberry Pi 5 in
-Stage 3.
-
----
+`docs/PROTOCOL.md` is the normative spec; this document is the operational
+view.
 
 ## 1. The lifecycle
 
@@ -50,7 +35,7 @@ For each compute:
 * a random 10-digit setup code, drawn uniformly from a CSPRNG;
 * the SPAKE2+ record `(w0, L)` derived from the code and the device ID.
 
-**Production flow (R18, built 2026-11-30): the key never leaves the compute.**
+**Production flow (R18): the key never leaves the compute.**
 
 1. On the compute: `sudo keymaker-compute enroll --device-id 3F9A2C` makes a
    key in `/var/lib/keymaker/identity/device.key` (or uses a TPM or token key,
@@ -61,14 +46,13 @@ For each compute:
 3. `device.crt` and `verifier.json` go back to the compute; at start the
    compute checks that its key belongs to the certificate.
 
-**Demo flow (owner's decision 2026-11-29, kept):** `factory personalize
+**Demo flow:** `factory personalize
 --counter` / `--device-id` generates the key too; the station must be offline
 and access-controlled and deletes its copy afterwards.
 
 The compute stores the key, the certificate and the record under
 `/var/lib/keymaker/` (mode 0600). **It never stores the code.** Two printed
-items leave the factory with each compute (PROTOCOL §10, R16, owner's decision
-2026-11-30):
+items leave the factory with each compute (PROTOCOL §10, R16):
 
 ```
 device label (stays on the compute):   TETON:1;ID=3F9A2C;                    Teton-3F9A2C
@@ -77,13 +61,13 @@ setup card (removable, taken away):    TETON:1;ID=3F9A2C;CODE=4821390756;    482
 
 Anyone in the room can read the device label; it provisions nothing. The
 installer scans the setup card and takes it away. **Keymaker keeps no copy of
-any code** (R11, owner's decision 2026-11-30): the station prints the card
+any code** (R11): the station prints the card
 once and deletes it, and a lost card means re-personalising the compute.
 From this point, holding the setup card is what authorises someone to
 provision that box (technician certificates as a second factor are designed
 in PROTOCOL §16).
 
-### 1.2 Site profile (designed, not in the demo: CONFIGURATOR §9.1)
+### 1.2 Site profile (designed, not in the demo: CONFIGURATOR §8.1)
 
 Once per site, IT puts the SSID, password, security type and country into a
 profile and encrypts it with a passphrase:
@@ -96,7 +80,7 @@ key = PBKDF2-HMAC-SHA256(passphrase, salt, 600 000 iterations), AES-256-GCM
 Technicians receive the file, and the passphrase through a different channel.
 They never need to see or type the Wi-Fi password.
 
-### 1.3 The compute powers on, unprovisioned (Stage 3)
+### 1.3 The compute powers on, unprovisioned
 
 With no network configured, the agent:
 
@@ -114,7 +98,7 @@ which the CLI sets up automatically with its own pairing agent, so no dialog
 appears. That layer stops passive listeners; it does not prove who is at the
 other end, so all authentication is in the application protocol (section 2).
 
-### 1.4 The technician starts the CLI (Stage 4)
+### 1.4 The technician starts the CLI
 
 1. Types the Wi-Fi password when asked (with a site profile, designed but
    not in the demo, it would unlock the profile instead).
@@ -127,7 +111,7 @@ other end, so all authentication is in the application protocol (section 2).
    517 and subscribes to TX notifications. The laptop uses a rotating private
    Bluetooth address, so technicians cannot be tracked between sites.
 
-### 1.5 The handshake (Stage 2, done)
+### 1.5 The handshake
 
 | # | From | Content | What the receiver checks |
 |---|---|---|---|
@@ -144,7 +128,7 @@ The configurator sends M4 only after all three of its checks pass. A compute
 therefore receives Wi-Fi credentials only if it has **both** a CA-signed key
 for the label's ID **and** the SPAKE2+ record for the label's code.
 
-### 1.6 Wi-Fi (core done; NetworkManager in Stage 3)
+### 1.6 Wi-Fi
 
 1. `scan` → `networks`: what the compute can see, so the technician can check
    that the SSID is in range from where the compute is mounted.
@@ -160,7 +144,7 @@ for the label's ID **and** the SPAKE2+ record for the label's code.
      `unsupported_security` or `device_error`.
 5. A failure can be retried in the same session without a new handshake.
 
-### 1.7 Finish (core done; BLE shutdown in Stage 3)
+### 1.7 Finish
 
 `finish` → `bye`. If the compute is now provisioned, it removes its GATT
 service, stops advertising and turns the Bluetooth adapter off.
@@ -180,7 +164,7 @@ once the compute is provisioned, and trigger the same reset, through the
 agent's status interface: D-Bus, a state file and a systemd target
 (`docs/ARCHITECTURE.md` §3).
 
-### 1.8 Receipts and audit (Stage 5)
+### 1.8 Receipts and audit
 
 Each session yields a receipt: the signed result body, the signature, the
 session's transcript hash and the device certificate. The signature covers the
@@ -188,9 +172,9 @@ transcript hash, so a result cannot be copied into another session.
 
 * `keymaker export-csv` exports receipts to CSV, adding the configurator's
   timestamp (the compute has no trusted clock); every row is verified first and
-  says so (CONFIGURATOR §9.4).
+  says so (CONFIGURATOR §8.4).
 * `keymaker verify-receipts` re-checks every certificate and signature offline,
-  with only the CA certificate (CONFIGURATOR §9.3). This is how you prove that a batch of computes
+  with only the CA certificate (CONFIGURATOR §8.3). This is how you prove that a batch of computes
   was installed and joined the right network.
 
 ### 1.9 When something goes wrong
@@ -280,7 +264,7 @@ belong to this handshake and no other. Each direction has its own key.
    **every chunk on the air is ciphertext**. On real hardware those chunks are
    then encrypted again by the Bluetooth link.
 
-From the Stage 2 air capture (simulated link, MTU 23, so without the Bluetooth
+From the air capture of the end-to-end test (simulated link, MTU 23, so without the Bluetooth
 encryption), the configurator's messages after the handshake are:
 
 ```
@@ -365,7 +349,7 @@ real limit is human: mounting, powering, scanning the label.
   ID. If the wrong one is reached anyway, the certificate check refuses it.
 * Lockout counters are per compute: a mistyped code on one box does not affect
   its neighbours.
-* `--loop` (Stage 5) provisions one compute after another with the profile
+* `--loop` provisions one compute after another with the profile
   unlocked once: scan label, provision, next.
 
 ### 3.3 Many technicians
@@ -388,8 +372,7 @@ hundreds of computes per site it is the first thing worth adding.
   scrypt derivation (about 0.3 s and 128 MiB, PROTOCOL §4.1).
 * **ID space:** 6 hex characters is 16.7 million devices. Beyond that, the
   label and protocol version change.
-* **The code exists only on the setup card.** The factory keeps no copy (R11,
-  owner's decision 2026-11-30): a stored copy would be a database worth
+* **The code exists only on the setup card.** The factory keeps no copy (R11): a stored copy would be a database worth
   stealing. A lost card means re-personalising the compute.
 * **The CA key** is public in the demo. Production keeps it in an HSM at the
   factory.

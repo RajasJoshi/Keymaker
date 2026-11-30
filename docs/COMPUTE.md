@@ -1,18 +1,7 @@
 # Compute agent (`keymaker-compute`)
 
-> **Renamed 2026-11-30 (owner's decision):** the device was called the
-> *gateway* until then: package `teton-gateway`, daemon `keymaker-gateway`,
-> `/etc/keymaker/gateway.conf`, this file `GATEWAY.md`. The hardware test
-> records below ran with those names. Wire fields keep their names: the
-> signed result's `gateway` and `gateway_reachable` are the network's router.
-> On a Pi with the old package, `sudo apt install ./teton-compute_*.deb`
-> replaces it and keeps the identity and attempt counter; `/etc/keymaker/gateway.conf`
-> is left behind and can be deleted.
-
-> **Status: Stage 3 design, approved by the owner on 2026-11-28** (§14 lists
-> the decisions). `docs/PROTOCOL.md` stays the normative spec for bytes on the
-> wire; this document says how the compute implements it on Linux. Items
-> marked "to verify on the Pis" are settled by the hardware tests in §12.
+`docs/PROTOCOL.md` is the normative spec for bytes on the wire; this document
+says how the compute implements it on Linux.
 
 The compute agent is the program on each compute (Raspberry Pi 5 on Raspberry
 Pi OS 13 / Debian 13, or Ubuntu 24.04) that:
@@ -30,14 +19,13 @@ time, stores state and talks to the system services.
 
 ---
 
-## 1. Decisions taken (2026-11-28)
+## 1. Design choices
 
-| Topic | Decision | Why |
+| Topic | Choice | Why |
 |---|---|---|
 | D-Bus library | **GDBus** (GLib) for BlueZ, NetworkManager and the agent's own status service | libnm already requires GLib and its main loop. sdbus-c++ is 1.4 on Ubuntu 24.04 and 2.1 on Debian 13, with incompatible APIs. GDBus is the same on both (GLib 2.80 / 2.84) and gives one library and one event loop |
 | Process user | Dedicated **`keymaker`** system user, no root | Only the NetworkManager and BlueZ actions it needs are allowed, through polkit and D-Bus policy (§9) |
-| Real-BLE testing before the CLI exists | A test-only **Python client** (`bleak`) that reuses the Python reference | Proves "compute joins Wi-Fi over real BLE" at the end of Stage 3 without pulling Stage 4 forward (§12) |
-| Test hardware | Two Raspberry Pi 5s: one compute, one running the test client | |
+| Independent test client | A **Python client** (`bleak`) on the Python reference | A second implementation of the configurator side tests the compute over real BLE (§12) |
 
 ---
 
@@ -83,7 +71,7 @@ tests/hw/                     demo-identity installer and Python BLE test client
   `disconnected`, `timer`, `wifi result`, `reset requested`), actions come out
   (`notify chunk`, `disconnect`, `start/stop advertising`, `scan`,
   `apply credentials`, `power Bluetooth off`, `publish state`). It is unit
-  tested with fakes and with the simulated link, exactly like Stage 2.
+  tested with fakes and with the simulated link, like the protocol core.
 * **Adapters** translate D-Bus calls and signals into those events and carry
   out the actions. GLib's C API is used only here, wrapped in small RAII
   types (`GObjectPtr`, `GVariantPtr`, `GErrorPtr`), the same way `ossl.hpp`
@@ -106,14 +94,14 @@ is running, which is not a protocol state.
 * The state is stored in `/var/lib/keymaker/state.json` (§7) and survives
   reboots. At start the agent reads it: `unprovisioned` starts BLE;
   `provisioned` / `offline` keep the adapter off.
-* **Setup window (PROTOCOL §2.1, Stage 4).** An unprovisioned compute accepts
+* **Setup window (PROTOCOL §2.1).** An unprovisioned compute accepts
   setup for 15 minutes (`setup_window_minutes` in `compute.conf`, 1–60) after
   start, after `Reset()` and after `OpenSetupWindow()` / `keymaker-compute
   open-window`. When it closes, advertising stops and Bluetooth is powered
   off; a central that connects anyway is disconnected. A running session is
   not cut short: the window closes when it ends. The property
   `SetupWindowOpen` and the state file show it.
-* **Commit on `finish` (PROTOCOL §7.4, Stage 4).** "Provisioned" requires the
+* **Commit on `finish` (PROTOCOL §7.4).** "Provisioned" requires the
   configurator's `finish` after a signed success it received, so the
   technician always has a receipt and the compute never stays on a network
   nobody confirmed. A success without `finish` is **pending**: the connection
@@ -127,8 +115,7 @@ is running, which is not a protocol state.
 * Per PROTOCOL §9, only `Reset()` (or `keymaker-compute reset`, which calls it)
   returns to `unprovisioned`. It deletes the NetworkManager connection
   Keymaker created and the provisioning state, and keeps the identity. It also
-  keeps the attempt counter, so a reset cannot be used to get free guesses
-  (§14 Q5).
+  keeps the attempt counter, so a reset cannot be used to get free guesses.
 
 ### Session timers (PROTOCOL §2.3, §12)
 
@@ -169,7 +156,7 @@ guarded by `last_seen` as in the core.
   for a device BlueZ has not seen before. Since no device is kept between
   sessions, every configurator arrives that way: BlueZ publishes the new
   object with `Connected = true` already set and sends no `PropertiesChanged`
-  for it (found in the Stage 3 hardware test). The agent disconnects a device with
+  for it. The agent disconnects a device with
   `Device1.Disconnect()` and, after every disconnection, removes it with
   `Adapter1.RemoveDevice()` so no pairing data stays behind (§4.2).
 * After `bye`, when provisioned: unregister the advertisement at once; 1.5 s
@@ -177,8 +164,7 @@ guarded by `last_seen` as in the core.
   (`Adapter1.RemoveDevice()`, so no bond survives) and set
   `Adapter1.Powered = false`. The delay lets the reply to the `finish` write
   and the `bye` notification reach the configurator; BlueZ refuses
-  `RemoveDevice()` once the adapter is off, so removal comes first (both found
-  in the Stage 3 provisioning run).
+  `RemoveDevice()` once the adapter is off, so removal comes first.
 
 ### 4.2 Link security (PROTOCOL §2.5)
 
@@ -193,23 +179,21 @@ compute.
 
 | Rule (PROTOCOL §2.5) | How the compute enforces it | How it is checked |
 |---|---|---|
-| No MIDI plugin | the drop-in starts `bluetoothd --noplugin=midi`. Otherwise bluetoothd connects as a MIDI client to a configurator that offers a BLE MIDI service (desktop PipeWire does); the read needs encryption, so the compute sends a security request that collides with the configurator's pairing, and the link drops (Stage 3 hardware test) | pairing succeeds with PipeWire running on the configurator |
-| LE only | `[General] ControllerMode = le`: no classic Bluetooth, so an LE pairing derives no BR/EDR link key and bluetoothd makes no classic connection attempts (both seen in the Stage 3 hardware test before this setting) | `btmon`: no `New Link Key` or `Create Connection` during a session |
-| LE Secure Connections, Just Works | `[General] SecureConnections = on`. Not `only`: Secure Connections Only mode admits only authenticated pairing, and the kernel disconnects a Just Works link right after encryption starts (`Authentication Failure`). The Stage 3 hardware test hit this only after a reboot: bluetoothd sets the mode on a fresh adapter and does not move between `on` and `only` on a restart. The compute therefore cannot refuse legacy pairing (PROTOCOL §15) | Stage 7 `btmon` trace shows `SC` in both pairing PDUs; provisioning still works after a reboot of the compute |
-| Just Works, compute `NoInputNoOutput` | The agent registers an `org.bluez.Agent1` with capability `NoInputNoOutput` as the default agent. Its `RequestAuthorization` accepts a pairing only while no session is running (it also refuses a second configurator, §4.3) | test client pairs with no prompt on either Pi |
-| 16-byte encryption key | `[GATT] KeySize = 16`: attribute access on a shorter key is refused | Stage 7 `btmon` trace shows the key size |
-| No bond kept | `Adapter1.Pairable = true` with `PairableTimeout = 0` while unprovisioned (the Stage 3 hardware test showed Linux refuses pairing from a central that asks to bond when the compute is not bondable, and BlueZ asks to bond by default; §14 Q4). The agent's `RequestAuthorization` admits only the current session's configurator. `Adapter1.RemoveDevice()` after every disconnection deletes the device and its keys, and at startup the agent removes any paired or bonded device a crash left behind (`removed_leftover_bond` in the journal). `[General] JustWorksRepairing = never` | Pi test: pairing succeeds with a default (bondable) configurator; after the session `bluetoothctl devices Paired` on the compute lists nothing |
-| Encrypted characteristics | `encrypt-*` flags (§4.1) | test client: reading INFO before pairing must fail |
+| No MIDI plugin | the drop-in starts `bluetoothd --noplugin=midi`. Otherwise bluetoothd connects as a MIDI client to a configurator that offers a BLE MIDI service (desktop PipeWire does); the read needs encryption, so the compute sends a security request that collides with the configurator's pairing, and the link drops | pairing succeeds with PipeWire running on the configurator |
+| LE only | `[General] ControllerMode = le`: no classic Bluetooth, so an LE pairing derives no BR/EDR link key and bluetoothd makes no classic connection attempts | `btmon`: no `New Link Key` or `Create Connection` during a session |
+| LE Secure Connections, Just Works | `[General] SecureConnections = on`. Not `only`: Secure Connections Only mode admits only authenticated pairing, and the kernel disconnects a Just Works link right after encryption starts (`Authentication Failure`). bluetoothd sets the mode on a fresh adapter and does not move between `on` and `only` on a restart, so it shows only after a reboot. The compute therefore cannot refuse legacy pairing (PROTOCOL §15) | `btmon` trace shows `SC` in both pairing PDUs (EVIDENCE.md E1); provisioning still works after a reboot of the compute |
+| Just Works, compute `NoInputNoOutput` | The agent registers an `org.bluez.Agent1` with capability `NoInputNoOutput` as the default agent. Its `RequestAuthorization` accepts a pairing only while no session is running (it also refuses a second configurator, §4.3) | the configurator pairs with no prompt on either side |
+| 16-byte encryption key | `[GATT] KeySize = 16`: attribute access on a shorter key is refused | `btmon` trace shows the key size (EVIDENCE.md E1) |
+| No bond kept | `Adapter1.Pairable = true` with `PairableTimeout = 0` while unprovisioned (Linux refuses pairing from a central that asks to bond when the compute is not bondable, and BlueZ asks to bond by default). The agent's `RequestAuthorization` admits only the current session's configurator. `Adapter1.RemoveDevice()` after every disconnection deletes the device and its keys, and at startup the agent removes any paired or bonded device a crash left behind (`removed_leftover_bond` in the journal). `[General] JustWorksRepairing = never` | pairing succeeds with a default (bondable) configurator; after the session `bluetoothctl devices Paired` on the compute lists nothing |
+| Encrypted characteristics | `encrypt-*` flags (§4.1) | reading INFO before pairing fails (EVIDENCE.md E3 for writes) |
 
 ### 4.3 Only one configurator at a time (PROTOCOL §2.3)
 
-PROTOCOL §2.3 says a second connection "receives `error/busy`". BlueZ's D-Bus
-GATT server cannot send that: a notification set through `Value` goes to
-**every** subscribed client, so a `busy` message for the second configurator
-would also reach the one in session and break its reassembly. The compute can
-answer the second client individually only through ATT errors and reads.
-
-PROTOCOL §2.3 was changed accordingly (§14 Q1):
+BlueZ's D-Bus GATT server cannot send a message to one client only: a
+notification set through `Value` goes to **every** subscribed client, so a
+`busy` message for a second configurator would also reach the one in session
+and break its reassembly. The compute therefore refuses a second client only
+through pairing, ATT errors and reads (PROTOCOL §2.3):
 
 1. While a session runs, the compute does not advertise, so new
    configurators do not find it.
@@ -219,7 +203,7 @@ PROTOCOL §2.3 was changed accordingly (§14 Q1):
    (`org.bluez.Error.InProgress`, sent to that client only) and it is
    disconnected; a read of INFO returns `"state":"busy"`.
 
-The configurator (Stage 4) reports "This compute is being set up by someone
+The configurator reports "This compute is being set up by someone
 else" when pairing is refused, a write fails with that error, or INFO says
 `busy`.
 
@@ -239,8 +223,7 @@ other `Teton-*` names are omitted, as the spec says.
    `wpa2/wpa3` → `wpa-psk`; `open` → no security. libnm has no "supports
    SAE" flag, but for a `wpa-psk` profile NetworkManager itself also offers
    SAE when the driver and `wpa_supplicant` support it, which is exactly
-   PROTOCOL's "`sae` if the adapter supports it, else `wpa-psk`". **To verify
-   on the Pis** with a WPA2/WPA3 transition network.
+   PROTOCOL's "`sae` if the adapter supports it, else `wpa-psk`".
 2. Build one system connection, `connection.id = "Keymaker Wi-Fi"`,
    `autoconnect = yes`, `wifi.hidden` from the request, the password with
    `psk-flags = 0` (stored by NetworkManager in its root-only connection
@@ -253,8 +236,8 @@ other `Teton-*` names are omitted, as the spec says.
 4. Send `status: connecting`, then wait for the device to reach `ACTIVATED`
    or fail, at most 45 s.
 
-**802.1X EAP-TLS** is designed, not built (PROTOCOL §17, R17; owner's decision
-2026-11-30): `enterprise` networks get `unsupported_security`.
+**802.1X EAP-TLS** is designed, not built (PROTOCOL §17, R17): `enterprise`
+networks get `unsupported_security`.
 
 ### 5.3 The signed result
 
@@ -279,7 +262,8 @@ unprivileged ICMP socket (`SOCK_DGRAM`, `IPPROTO_ICMP`; systemd's default
 PROTOCOL §7.2 says the country sets the regulatory domain before connecting.
 NetworkManager has no setting for it; it needs `NL80211_CMD_REQ_SET_REG`,
 which requires `CAP_NET_ADMIN`. The regulatory domain also resets at boot, so
-the agent would store the country and re-apply it at start. See §14 Q3.
+the agent stores the country and re-applies it at start
+(`compute/glib/regdomain.cpp`, raw generic netlink).
 
 ### 5.5 Offline detection
 
@@ -344,10 +328,9 @@ and `/run/keymaker` (and logs `config_error`).
 * **Atomic, durable writes:** write `name.tmp`, `fsync`, `rename`, `fsync` the
   directory. The attempt counter is saved this way before M3 goes out
   (PROTOCOL §6).
-* **Fail closed on a damaged counter file.** Today `AttemptStore::load()`
-  cannot report an error. Stage 3 changes it to return `Result<AttemptState>`;
-  `DeviceSession` treats a load error exactly like a save error: it sends
-  nothing derived from the record and closes (§13). A missing file means a
+* **Fail closed on a damaged counter file.** `AttemptStore::load()` returns
+  `Result<AttemptState>`; `DeviceSession` treats a load error exactly like a
+  save error: it sends nothing derived from the record and closes. A missing file means a
   factory-new counter; an unreadable or invalid one blocks every session and
   is logged until an administrator fixes or removes it.
 * Identity files are read once at start; a missing or invalid identity is a
@@ -406,7 +389,7 @@ copy any of the above. In order of value:
    button that reopens provisioning (R4), an enclosure that cannot be opened
    without tools and shows when it has been.
 
-**Built so far (2026-11-30):** item 1 in software: `device.key.uri` lets the
+**In the code:** item 1 in software: `device.key.uri` lets the
 agent use a key held by any OpenSSL provider (tpm2-openssl, pkcs11-provider),
 loaded through `OSSL_STORE` without ever prompting, and checked against the
 certificate at start; `keymaker-compute enroll --key-uri URI` makes the
@@ -474,13 +457,13 @@ needs exactly:
 | NetworkManager: add/modify/delete system connections, control the Wi-Fi device, request scans | a polkit rule for user `keymaker` only, limited to `org.freedesktop.NetworkManager.settings.modify.system`, `.network-control`, `.wifi.scan`, `.enable-disable-wifi` |
 | Starting `keymaker-provisioned.target` | a polkit rule for `org.freedesktop.systemd1.manage-units` limited to that one unit |
 | Owning `com.example.Keymaker1` | the package's D-Bus policy file |
-| Setting the regulatory domain (only if Q3 keeps the country code) | `AmbientCapabilities=CAP_NET_ADMIN` |
+| Setting the regulatory domain (§5.4) | `AmbientCapabilities=CAP_NET_ADMIN` |
 
 systemd sandboxing on top: `ProtectSystem=strict`, `ProtectHome=yes`,
 `PrivateTmp=yes`, `NoNewPrivileges=yes`, `StateDirectory=keymaker`,
 `RuntimeDirectory=keymaker`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 AF_NETLINK`, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute=yes`,
-`CapabilityBoundingSet=` (empty, or `CAP_NET_ADMIN` only for Q3).
+`CapabilityBoundingSet=CAP_NET_ADMIN` (for §5.4 only).
 
 ---
 
@@ -525,104 +508,34 @@ reason, the result `reason`, attempt counter changes, lockouts.
 
 | Level | What | Where |
 |---|---|---|
-| Agent core | `tests/unit/test_compute.cpp` (25 tests): lifecycle, one-session rule (second central refused without a notification), timers, overlapping requests, Wi-Fi timeout, offline and back, reset keeps the attempt counter, damaged state file; Stage 4: commit only on `finish`, rollback after the fail-safe and after a reboot, reconnect with `get_result` then `finish`, `finish` without a fetched result does not commit, `no_result`, a new `set_wifi` replaces the pending connection, the setup window closes after 15 minutes, a session is not cut short, `OpenSetupWindow` only while unprovisioned, a pending result keeps the window open; driven by a real `ConfiguratorSession` through real chunking, with BlueZ and NetworkManager played by the test | CI, every sanitizer preset |
-| Files | `tests/unit/test_compute_files.cpp` (7 tests): atomic writes and modes, damaged and missing counter / state files fail closed, identity loading, key readable by others refused | CI, every sanitizer preset |
+| Agent core | `tests/unit/test_compute.cpp` (26 tests): lifecycle, one-session rule (second central refused without a notification), timers, overlapping requests, Wi-Fi timeout, offline and back, reset keeps the attempt counter, damaged state file; commit only on `finish`, rollback after the fail-safe and after a reboot, reconnect with `get_result` then `finish`, `finish` without a fetched result does not commit, `no_result`, a new `set_wifi` replaces the pending connection, the setup window closes after 15 minutes, a session is not cut short, `OpenSetupWindow` only while unprovisioned, a pending result keeps the window open; driven by a real `ConfiguratorSession` through real chunking, with BlueZ and NetworkManager played by the test | CI, every sanitizer preset |
+| Files | `tests/unit/test_compute_files.cpp` (8 tests, including a key loaded through an OpenSSL store URI): atomic writes and modes, damaged and missing counter / state files fail closed, identity loading, key readable by others refused | CI, every sanitizer preset |
 | Core | `CorrectCodeIsRefusedWhenTheAttemptCounterCannotBeRead` | CI |
 | Status service | `tests/unit/test_status_service.cpp` (2 tests) on a private bus under `dbus-run-session`: properties (including `SetupWindowOpen`), state file mode, `Reset()` and `OpenSetupWindow()` refused for a normal user and allowed for root | CI (not under TSan: GDBus's worker thread is in uninstrumented GLib) |
-| Python client vs C++ agent | `Compute.PythonConfiguratorOverSim`: `tests/hw/provision.py` (the hardware test client, on the Python reference) provisions the real agent in `tests/sim/sim_compute.cpp` over the simulated link: handshake, scan, wrong then right password, signed results verified, bye, provisioned | CI, every preset with python3-cryptography |
+| Python client vs C++ agent | `Compute.PythonConfiguratorOverSim`: `tests/hw/provision.py` (the Python test client, on the Python reference) provisions the real agent in `tests/sim/sim_compute.cpp` over the simulated link: handshake, scan, wrong then right password, signed results verified, bye, provisioned | CI, every preset with python3-cryptography |
 | Packages | build both `.deb` packages in Ubuntu 24.04 and Debian 13 containers; install `teton-compute` (user and groups, files in place, demo identity installed 0600 for `keymaker`, an existing identity left alone, unit file valid) and `keymaker` (the installed `keymaker-provision` provisions the agent over the simulated link); remove both | CI builds and inspects them; install and remove in the containers used during development |
-| BlueZ and NetworkManager adapters | real hardware only | two Pis (§12.1) |
+| BlueZ and NetworkManager adapters | real hardware only | `docs/EVIDENCE.md` |
 
 The Python client reuses `tests/vectors/spake2plus.py` and the record code in
 `tests/vectors/generate.py`, so it is a second, independent implementation of
 the configurator side talking to the C++ compute over a real radio. The
-`keymaker` package installs it as `keymaker-provision` (§13.1). The
+`keymaker` package installs it as `keymaker-provision` (§13). The
 `teton-compute` package installs a common demo identity, so the compute is
 ready to provision straight after installation; `keymaker factory personalize`
 makes a unique identity with its own code (CONFIGURATOR.md §6).
 
-### 12.1 Hardware test on two Pis
-
-Pi A is the Teton compute, Pi B the Keymaker provisioning device. Both on
-Raspberry Pi OS 13; neither needs a copy of this repository. You need a Wi-Fi
-network Pi A can reach. Both packages come from the CI artifact
-`keymaker-packages-debian13-arm64` of the run for your commit.
-
-On **Pi A** (compute):
-
-```bash
-sudo apt install ./teton-compute_0.2.0~debian13_arm64.deb       # also installs the demo identity
-systemctl status keymaker-compute                               # active (running)
-keymaker-compute status                                        # State 'unprovisioned' (as root or keymaker group)
-journalctl -u keymaker-compute -f                              # leave running
-```
-
-Optional dry run first, on any Linux machine with a build: `ctest -R
-PythonConfiguratorOverSim` runs the same client against the real agent over
-the simulated link, so a problem in the client shows up before the Pis.
-
-On **Pi B** (provisioning device):
-
-> **BLE MIDI on desktop images.** Desktop PipeWire offers a BLE MIDI
-> service, and bluetoothd's MIDI plugin connects to every MIDI service it
-> meets. On the compute that plugin's encrypted read collided with the
-> configurator's pairing (Stage 3 hardware test: first the INFO read was never
-> sent, later the link dropped mid-pairing). The compute's bluetoothd now runs
-> with `--noplugin=midi` (§4.2), so stopping PipeWire on Pi B should no longer
-> be needed; if pairing still fails, `systemctl --user stop pipewire.socket
-> pipewire wireplumber` on Pi B rules it out.
-
-```bash
-sudo apt install ./keymaker_0.2.0~debian13_all.deb              # pulls in python3-bleak, python3-dbus-fast, python3-cryptography
-keymaker-provision --label 'TETON:1;ID=3F9A2C;CODE=4821390756;' \
-    --ssid <your network> --security wpa2 --country GB --wrong-password-first
-```
-
-Expected: the client prints each step and ends with `OK: Teton-3F9A2C joined
-<network> with IP …`; Pi A's journal shows the session and the result; then
-on Pi A `keymaker-compute status` says `provisioned`, `bluetoothctl show`
-says `Powered: no`, and `nmcli connection show` lists "Keymaker Wi-Fi".
-
-Then check, and report:
-
-1. **Wrong setup code:** run the client with `CODE=0000000000` (ten digits;
-   an 8-digit code is refused by the client before it connects): "the setup code
-   does not match"; repeat five times, the sixth gets `locked_out`.
-2. **Second configurator:** while a session runs, start a second client (or
-   `bluetoothctl connect`) from another device: it is refused, the first
-   session completes.
-3. **Bonding (§14 Q4, answered):** pairing succeeds with Pi B left at its
-   default (bondable), and after the session `bluetoothctl devices Paired`
-   lists nothing on either Pi. The first test, with the compute not bondable,
-   failed with `AuthenticationFailed`.
-4. **WPA2/WPA3 transition network:** whether `--security wpa2/wpa3` joins it
-   with SAE (`nmcli -f 802-11-wireless-security connection show "Keymaker Wi-Fi"`).
-5. **Reset:** `sudo keymaker-compute reset` on Pi A: advertising again,
-   "Keymaker Wi-Fi" deleted, and `/var/lib/keymaker/attempts.json` unchanged.
-
 ---
 
-## 13. Changes to existing code and documents
+## 13. Packages and SBOM
 
-| Change | Where |
-|---|---|
-| `AttemptStore::load()` returns `Result<AttemptState>`; a load error fails closed like a save error (done) | `core/include/keymaker/device.hpp`, `core/src/device.cpp`, tests |
-| Busy handling (§4.3) (done) | `docs/PROTOCOL.md` §2.3 and the pre-release note, `compute/src/agent.cpp` |
-| Binding decision: GDBus instead of sdbus-c++ (done) | `CLAUDE.md` |
-| `compute/`: agent core (builds everywhere) and the daemon, which needs gio ≥ 2.80, libnm ≥ 1.46 and libsystemd ≥ 255 through pkg-config (`-DKEYMAKER_COMPUTE_DAEMON=OFF` to skip) (done) | `CMakeLists.txt`, `compute/CMakeLists.txt` |
-| CI installs `pkgconf libglib2.0-dev libnm-dev libsystemd-dev`; hardening check on the daemon; new `compute-deb` job (done) | `.github/workflows/ci.yml` |
-| `.deb` packages and SBOMs (§13.1) (done) | `packaging/`, `scripts/make-sbom.py` |
-| Code flow diagrams for the agent (done) | `docs/CODE_FLOW.md` |
-
-### 13.1 Packages and SBOM
-
-Two packages, one per device (owner's decision, 2026-11-28), built from the
+One package per device, plus a demo-only factory package, built from the
 same tree with CPack's DEB generator (one component each):
 
 | Package | Device | Architecture | Contents |
 |---|---|---|---|
 | `teton-compute` | the Teton compute | amd64, arm64 | the agent and everything below, plus the common demo identity |
-| `keymaker` | the provisioning device | `amd64`, `arm64` (per distribution); also an Arch Linux package (x86_64, `packaging/arch/PKGBUILD`) | `keymaker`, the C++ configurator (wizard, JSON mode, `--loop`, `verify-receipts`, `export-csv`, `factory personalize`; `docs/CONFIGURATOR.md`), `keymaker-gui` (GTK 4 technician GUI, CONFIGURATOR §10) with two menu entries, and `keymaker-provision`, the Python hardware-test client with its own BlueZ agent, the Python reference it imports, the demo CA; depends on `bluez`, the shared libraries found by `dpkg-shlibdeps`, `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`, recommends `python3-gi`, `gir1.2-gtk-4.0` (docs/RELEASE.md) |
+| `keymaker` | the provisioning device | `amd64`, `arm64` (per distribution); also an Arch Linux package (x86_64, `packaging/arch/PKGBUILD`) | `keymaker`, the C++ configurator (wizard, JSON mode, `--loop`, `verify-receipts`, `export-csv`, `factory personalize`; `docs/CONFIGURATOR.md`), `keymaker-gui` (GTK 4 technician GUI, CONFIGURATOR §9) with two menu entries, and `keymaker-provision`, the Python hardware-test client with its own BlueZ agent, the Python reference it imports, the demo CA; depends on `bluez`, the shared libraries found by `dpkg-shlibdeps`, `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`, recommends `python3-gi`, `gir1.2-gtk-4.0` (docs/RELEASE.md) |
+| `keymaker-demo-factory` | a lab machine acting as the factory station | `amd64`, `arm64` (per distribution) | the public demo CA private key for `keymaker factory personalize` (`docs/RELEASE.md` §2.1); depends on `keymaker` |
 
 **Demo identity (`teton-compute`).** The package carries one identity that is
 the same on every compute: device ID `3F9A2C`, the public vector certificate
@@ -638,7 +551,7 @@ advertise `Teton-3F9A2C`, so provision one at a time.
 **In production every compute is unique.** The factory generates a key pair,
 a certificate for the compute's own ID and a random setup code per device,
 and writes them, with the SPAKE2+ record, to `/var/lib/keymaker/identity/`
-(`keymaker factory personalize`, Stage 4; PROVISIONING.md §1.1). A production
+(`keymaker-compute enroll` and `keymaker factory personalize`; PROVISIONING.md §1.1). A production
 `teton-compute` package ships no identity: a shared key would let anyone with
 one compute impersonate all of them, and a shared code would let anyone with
 one label provision every compute.
@@ -651,7 +564,7 @@ one label provision every compute.
   on Ubuntu 24.04 (newer glibc). Each C library also decides what the kernel
   enforces: Debian 13 arm64 builds get BTI/PAC, Ubuntu 24.04 x86 builds get
   CET, the other two combinations only have the instructions in Keymaker's
-  code (CODE_WALKTHROUGH §16.2, §19). The Debian 13 builds run
+  code. The Debian 13 builds run
   in a `debian:trixie` container on the GitHub runners.
 * Contents: `/usr/bin/keymaker-compute`, the systemd service and target, the
   sysusers entry (user `keymaker`, group `keymaker-admin`, `keymaker` in
@@ -670,50 +583,4 @@ one label provision every compute.
   plus the package's SHA-256; uploaded next to each `.deb` as a workflow
   artifact. The `keymaker` package's SBOM lists its runtime dependencies only
   (nothing is compiled in). Release builds are attested with Sigstore build
-  provenance and listed in `SHA256SUMS` (Stage 6, `docs/RELEASE.md`).
-
----
-
-## 14. Design decisions (owner, 2026-11-28: all as recommended)
-
-| # | Question | Decision |
-|---|---|---|
-| Q1 | Replace "second connection receives `error/busy`" with §4.3 (no advertising during a session, pairing refused, ATT error and INFO `busy`)? This changes PROTOCOL §2.3 | Yes: the current wording cannot be implemented on BlueZ without disturbing the active session |
-| Q2 | Ship the `bluetooth.service` drop-in that makes `bluetoothd` use Keymaker's config (Secure Connections on, key size 16) for the whole compute? | Yes: it is a dedicated compute, and the alternative is editing a file owned by the `bluez` package |
-| Q3 | Keep the country code? It needs `CAP_NET_ADMIN` and netlink code (libnl or raw generic netlink), and re-applying at boot | Keep it, with raw generic netlink (no new library), only `NL80211_CMD_REQ_SET_REG` |
-| Q4 | If the kernel refuses pairing from a central that asks to bond while the compute is not bondable: allow bonding during a session and remove the pairing at every disconnection? | Yes, as the fallback. **Settled by the Pi test (2026-11-29):** the kernel refuses (`AuthenticationFailed` on the configurator), so the compute is bondable while unprovisioned, removes every bond at disconnection and at startup, and the test client removes the compute after each session (PROTOCOL §2.5) |
-| Q5 | Should `Reset()` keep the attempt counter? | Keep it: otherwise reset plus five guesses, repeated, bypasses the lockout for anyone who can call `Reset()` |
-| Q6 | Build packages for both Ubuntu 24.04 and Debian 13 (four `.deb` files)? | Yes (§13.1) |
-
-### 14.1 Two-Pi hardware test results (2026-11-29)
-
-Two Raspberry Pi 5s on Raspberry Pi OS 13, packages from CI, a real
-WPA3-Personal network.
-
-| Check | Result |
-|---|---|
-| Wrong setup code ×5, then a sixth try | "setup code does not match" five times (certificate verified each time), then `locked_out` with `retry_after` |
-| WPA3-Personal (SAE) | Joined: NetworkManager used `key_mgmt SAE FT-SAE`, `ieee80211w 2` (PMF required) |
-| Wrong Wi-Fi password, then the right one | Signed `wrong_password` (SAE shows it as an association failure, mapped correctly), retry in the same session, signed `ok` with IP and reachable router |
-| Finish | `bye` received; Bluetooth off afterwards |
-| No bond kept (Q4) | `bluetoothctl devices Paired` empty on both Pis after the session |
-| Reset | "Keymaker Wi-Fi" deleted, back to `unprovisioned`, attempt counter kept |
-| After a compute reboot | Provisioning still works (needs `SecureConnections = on`, see below) |
-| MTU | Client uses the negotiated 517 |
-
-Found and fixed during the test (each in PROTOCOL.md, code and docs):
-
-| Problem | Cause | Fix |
-|---|---|---|
-| Pairing refused | Linux refuses a bonding request on a non-bondable peripheral | Bondable while unprovisioned; bonds removed at disconnection and startup (Q4) |
-| Pairing waited for a click | The configurator desktop's agent (DisplayYesNo) handled the confirmation | The client registers its own NoInputNoOutput agent |
-| Status name not owned | The dpkg D-Bus trigger runs after postinst | postinst reloads D-Bus; the daemon fails fast |
-| Compute never saw the connection | A new device arrives in `InterfacesAdded`, already connected | Watch `InterfacesAdded` too |
-| Certificate in M2 corrupted | An ATT value is at most 512 bytes; BlueZ truncates silently | Chunks capped at 512 bytes (PROTOCOL §2.4) |
-| INFO read stalled, later the link dropped mid-pairing | bluetoothd's MIDI plugin on the compute read the configurator's PipeWire MIDI service and sent a security request | `bluetoothd --noplugin=midi` |
-| `finish` failed, bond left behind | Bluetooth powered off inside the write handler; `RemoveDevice` refused on a powered-off adapter | Power-off 1.5 s after `bye`, every device removed first |
-| Every Just Works link dropped after a reboot | Secure Connections Only mode admits only authenticated pairing; bluetoothd applies `only` only on a fresh adapter | `SecureConnections = on` (owner's decision, option A; PROTOCOL §2.5, §15) |
-| Advertising never resumed after some resets | Re-registering a registered GATT app gave `AlreadyExists`, taken as failure | Skip registration when already registered |
-
-Still open: the reset-twice-then-reboot recheck on the final build, and the
-full check on Arch.
+  provenance and listed in `SHA256SUMS` (`docs/RELEASE.md`).

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write an SPDX 3.0.1 SBOM (JSON-LD) for a Keymaker package (docs/COMPUTE.md
-§13.1, docs/RELEASE.md): a .deb, or the Arch Linux .pkg.tar.zst.
+§13, docs/RELEASE.md): a .deb, or the Arch Linux .pkg.tar.zst.
 
 Run on the machine that built the package, so the versions recorded are the
 ones it was compiled and linked against:

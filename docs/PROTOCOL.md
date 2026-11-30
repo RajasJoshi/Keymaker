@@ -1,41 +1,7 @@
 # Teton BLE Provisioning Protocol — v1
 
-Status: **v1, frozen for the demo.** Any change to bytes on the wire bumps the
-version and regenerates `tests/vectors/`. (Before the first release, stage 2
-replaced the ECDH + HMAC setup-code proof with SPAKE2+, §4 and §6, moved
-the record IV into the record, §5, padded record plaintexts to 256-byte
-blocks, §5, and made BLE link encryption mandatory, §2.5. Without changing
-any bytes, it also specified the errors sent inside records, §7.5, and made
-two configurator checks explicit: plaintext errors are refused once the
-channel is open, §8, and certificates with an unrecognised critical
-extension are rejected, §4.4. Stage 3 changed how a second configurator is
-refused, §2.3: the device no longer sends it a `busy` error message, because
-a notification would also reach the configurator in session. The Stage 3
-hardware test showed that Linux refuses pairing from a configurator that asks
-to bond when the compute is not bondable, so the compute is now bondable while
-unprovisioned and deletes every bond itself, §2.5. After stage 3,
-the setup code grew from 8 to 10 digits, §6 and §10, and the registration
-record is derived with scrypt instead of PBKDF2, §4.1, so that a stolen record
-is far more expensive to turn back into the code. Both change the record, the
-shares and every value derived from them, but no message format. The Stage 3 hardware test also capped a chunk at 512
-bytes, §2.4: at an ATT MTU above 516 a chunk used to be longer, which BlueZ
-silently truncates. Chunks at an MTU up to 516 are unchanged. It also showed
-that "Secure Connections only" and Just Works contradict each other: Secure
-Connections Only mode admits only authenticated (MITM) pairing, so Linux drops
-every Just Works link once the mode is really in effect. The compute now runs
-Secure Connections in "on" mode; configurators must still use LE Secure
-Connections, §2.5, and the threat table records what the compute cannot
-enforce, §15. Stage 4 added a setup window, §2.1: an unprovisioned device
-accepts setup for 15 minutes after boot, a reset or a local request, not
-indefinitely. It also made the device commit only on `finish`, §7.4: a joined
-network that no configurator confirms within a 5-minute fail-safe is rolled
-back. A configurator that lost the link fetches the result again with the new
-`get_result` request, §7.6, which may answer with the new in-record error
-`no_result`, §7.5. On 2026-11-30, for the risk register
-(`docs/SECURITY_MODEL.md` §11): the label split into a device label with only
-the ID and a removable setup card with the code, §10 (R16), with no change to
-any message. Technician certificates (§16, R2, R4) and 802.1X EAP-TLS (§17,
-R17) are specified but not built.)
+Status: **v1.** Any change to bytes on the wire bumps the version and
+regenerates `tests/vectors/`.
 
 This document is the single source of truth. The C++23 core library
 (`core/`, `keymaker_core`), shared by the compute agent and the command-line
@@ -137,8 +103,8 @@ payload length            <= min(ATT_MTU - 3 - 1, 511)
 
 * A chunk is at most **512 bytes**, the largest attribute value ATT allows
   (Bluetooth Core, Vol 3, Part F, §3.2.9), even when the ATT MTU (up to 517)
-  would fit more. BlueZ cuts longer values to 512 bytes without an error; the
-  Stage 3 hardware test lost 2 bytes of M2's certificate that way at MTU 517.
+  would fit more. BlueZ cuts longer values to 512 bytes without an error, which
+  would silently truncate a message at MTU 517.
 
 * A single-chunk message has header `0xC0`.
 * A START chunk discards any partial message being reassembled.
@@ -149,7 +115,7 @@ payload length            <= min(ATT_MTU - 3 - 1, 511)
 
 | Rule | Value | Why |
 |---|---|---|
-| Pairing | **LE Secure Connections**, Just Works. Configurators **must** pair with LE Secure Connections and never fall back to LE Legacy Pairing. The compute runs BlueZ `SecureConnections = on`, not `only`: Secure Connections Only mode (security mode 1 level 4) admits only *authenticated* pairing, which a headless compute cannot offer without a static or label-derived secret, and Linux disconnects every Just Works link in that mode (Stage 3 hardware test). So the compute cannot refuse a legacy pairing itself; §15 records what that costs | A recorded legacy pairing can be brute-forced offline. The configurator never offers it; this protocol protects everything regardless (§15) |
+| Pairing | **LE Secure Connections**, Just Works. Configurators **must** pair with LE Secure Connections and never fall back to LE Legacy Pairing. The compute runs BlueZ `SecureConnections = on`, not `only`: Secure Connections Only mode (security mode 1 level 4) admits only *authenticated* pairing, which a headless compute cannot offer without a static or label-derived secret, and Linux disconnects every Just Works link in that mode. So the compute cannot refuse a legacy pairing itself; §15 records what that costs | A recorded legacy pairing can be brute-forced offline. The configurator never offers it; this protocol protects everything regardless (§15) |
 | Association model | **Just Works**. Compute IO capability `NoInputNoOutput`; the configurator registers its own BlueZ agent with `NoInputNoOutput`, so no pairing dialog appears | The compute has no display or keypad |
 | Encryption key size | **16 bytes**; a shorter negotiated key is refused | Prevents key-size downgrade |
 | Bonding | **No bond is kept.** A configurator's BlueZ asks to bond by default, and Linux refuses such a pairing outright when the peripheral is not bondable, so the compute is bondable while unprovisioned. It accepts pairing only from the configurator of the current session, and deletes that device and its keys when it disconnects; at startup it also deletes any bond left by a crash. The configurator removes the compute after the session. Every session pairs afresh, and re-pairing is never silently accepted (BlueZ `JustWorksRepairing = never`) | Nothing reusable is left behind on either side |
@@ -509,7 +475,7 @@ and opens the setup window.
 
 ## 10. Device label and setup card
 
-Two printed items per compute (R16, owner's decision 2026-11-30):
+Two printed items per compute (R16):
 
 ```
 device label (stays on the compute):   TETON:1;ID=3F9A2C;              and "Teton-3F9A2C"
@@ -656,21 +622,15 @@ designed for FIPS 140-3 environments.
 `docs/SECURITY_MODEL.md` is the full security model: assets, assumptions,
 adversaries, goals with the tests that prove them, invariants, secret life
 cycles, and the residual risk register (section 11). The table above
-summarises its section 6. The risks for computes in care rooms (owner's threat
-model, 2026-11-30) are registered there, with what was done on 2026-11-30:
-R16 the setup code moved to a removable card (§10, built), R17 site network
-requirements (COMPUTE.md §5.6) with 802.1X EAP-TLS designed (§17), R18 keys
-generated on the compute (built), R11 codes never kept
-(decided), R2 and R4 technician certificates and reset (designed, §16), R19
-exposed local interfaces (an audit tool built; the platform measures are
-production work).
+summarises its section 6. The risks for computes in care rooms are
+registered there; technician certificates (§16) and 802.1X EAP-TLS (§17) are
+specified here as designs.
 
 ---
 
 ## 16. Technician certificates (designed, not built: R2, R4)
 
-Owner's decision 2026-11-30: specified here, not implemented in v1. In v1 the
-setup code is the only authorisation (R2). This design adds a second factor
+Specified here, not implemented in v1. In v1 the setup code is the only authorisation (R2). This design adds a second factor
 and lets an offline compute be reopened without a button or console (R4).
 
 * **Credentials.** Each technician holds a P-256 key (on the laptop, ideally in
@@ -707,8 +667,7 @@ and lets an offline compute be reopened without a button or console (R4).
 
 ## 17. 802.1X EAP-TLS (designed, not built: R17)
 
-Owner's decision 2026-11-30: specified here, not implemented in v1. In v1
-every compute on a site's WPA-Personal network holds the same password (R17);
+Specified here, not implemented in v1. In v1 every compute on a site's WPA-Personal network holds the same password (R17);
 the deployment requirements in `docs/COMPUTE.md` §5.6 contain what it opens.
 This design removes the shared secret.
 

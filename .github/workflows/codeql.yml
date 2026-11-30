@@ -8,7 +8,7 @@ name: codeql
 
 on:
   push:
-    branches: [main, dev, 'stage*']
+    branches: [main, dev]
   pull_request:
   schedule:
     - cron: '27 4 * * 1' # Mondays 04:27 UTC

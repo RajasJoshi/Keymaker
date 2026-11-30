@@ -1,4 +1,4 @@
-// keymaker: the configurator (ARCHITECTURE §2, CONFIGURATOR.md; Stages 4 and 5).
+// keymaker: the configurator (ARCHITECTURE §2, CONFIGURATOR.md).
 //
 //   keymaker                       guided wizard: scan the label, pick or confirm
 //                                  the network, type the password

@@ -5,8 +5,8 @@ running in keymaker_sim_compute over the simulated BLE link.
 
   tests/hw/run_sim_e2e.py build/<preset>/tests/keymaker_sim_compute
 
-Registered as a ctest. Proves the hardware test client and the agent agree
-before anyone powers up a Pi: handshake, certificate, scan, a wrong Wi-Fi
+Registered as a ctest. Proves the Python test client and the agent agree
+without hardware: handshake, certificate, scan, a wrong Wi-Fi
 password with a signed failure, the right one with a signed success, bye, and
 the compute left provisioned. Exit code 0 on success.
 """

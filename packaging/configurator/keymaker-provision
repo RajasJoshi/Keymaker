@@ -1,6 +1,6 @@
 #!/bin/sh
-# keymaker-provision: the Stage 3 test configurator, installed by the keymaker
-# package (docs/COMPUTE.md §12.1). The C++ CLI configurator replaces it in Stage 4.
+# keymaker-provision: the Python test configurator, installed by the keymaker
+# package: a second, independent implementation used to test computes.
 # -I (isolated): ignore PYTHON* variables, user site-packages and the current
 # directory. provision.py puts its own directory, which holds the Python
 # reference it imports, on the path itself.

@@ -21,8 +21,8 @@ constexpr const char* kAgentPath = "/com/example/keymaker/agent";
 constexpr int kCallTimeoutMs = 10'000;
 /// PROTOCOL §7.4: Bluetooth goes off this long after `bye`, not at once: the
 /// reply to the `finish` write and the `bye` notification must reach the
-/// configurator first, and it gets time to disconnect (Stage 3 hardware test:
-/// powering off inside the write handler failed the write with ATT error 0x0e).
+/// configurator first, and it gets time to disconnect (powering off inside the
+/// write handler fails the write with ATT error 0x0e).
 constexpr guint kPowerOffDelayMs = 1500;
 
 constexpr const char* kXml = R"XML(
@@ -338,8 +338,8 @@ struct Bluez::Impl {
     /// A device BlueZ has not announced before arrives in one InterfacesAdded
     /// that already carries Connected = true; BlueZ sends no PropertiesChanged
     /// for an object it has not published yet. Since no device is kept between
-    /// sessions (PROTOCOL §2.5), every configurator arrives this way (Stage 3
-    /// hardware test). A repeated on_connected for the same device is harmless.
+    /// sessions (PROTOCOL §2.5), every configurator arrives this way. A
+    /// repeated on_connected for the same device is harmless.
     void on_interfaces_added(GVariant* params) const {
         const gchar* path = nullptr;
         GVariant* ifaces = nullptr;
@@ -436,8 +436,8 @@ Result<std::string> find_adapter(GDBusConnection* bus, const std::string& name) 
 /// Remove devices under the adapter (PROTOCOL §2.5): at startup every paired
 /// or bonded one, bonds a crash or power cut left behind mid-session
 /// (`every` false); before powering off, every device (`every` true), because
-/// BlueZ refuses RemoveDevice once the adapter is off (Stage 3 hardware test:
-/// the configurator's bond stayed behind). Synchronous is safe: bluetoothd's
+/// BlueZ refuses RemoveDevice once the adapter is off (the configurator's bond
+/// would stay behind). Synchronous is safe: bluetoothd's
 /// replies to GetManagedObjects and RemoveDevice never wait for us (only
 /// RegisterApplication / RegisterAdvertisement do, and those are async).
 void remove_devices(GDBusConnection* bus, const std::string& adapter_path, bool every) {
@@ -590,8 +590,7 @@ void Bluez::set_powered(bool on) {
     if (on) {
         // Power on, bondable without a timeout, then register the GATT app.
         // Bondable because a configurator's BlueZ asks to bond and Linux
-        // refuses that pairing outright on a non-bondable peripheral (Stage 3
-        // hardware test). No bond is kept: the agent lets only the current
+        // refuses that pairing outright on a non-bondable peripheral. No bond is kept: the agent lets only the current
         // session's configurator pair, and its device and keys are removed
         // when it disconnects (PROTOCOL §2.5, COMPUTE.md §4.2).
         impl_->set_property(impl_->adapter_path, "org.bluez.Adapter1", "Powered", g_variant_new_boolean(TRUE),

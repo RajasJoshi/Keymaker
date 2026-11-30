@@ -1,4 +1,4 @@
-"""The configurator's own BlueZ pairing agent (PROTOCOL §2.5), for the Stage 3
+"""The configurator's own BlueZ pairing agent (PROTOCOL §2.5), for the Python
 test client: IO capability NoInputNoOutput, registered as the default agent
 while a session runs, so Just Works pairing completes without a prompt.
 
