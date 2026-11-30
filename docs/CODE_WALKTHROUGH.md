@@ -2487,7 +2487,7 @@ and the operator's own processes (retention, DPIA, BAAs, incident response).
 * **Stages:** 1 spec, PKI, vectors; 2 core, simulated link, tooling, CI; 3
   compute agent, packages, two-Pi test; 4 CLI, factory, BlueZ central; 5
   batches, receipts audit, CSV; 6 packaging, releases, GUI, Arch, then the
-  risk-register fixes; 7 security evidence; 8 final docs and v1.0.0.
+  risk-register fixes; 7 security evidence and the public docs; 8 v1.0.0.
 
 ---
 
@@ -2532,6 +2532,41 @@ an existing file and marked the edited row `verified = no`; no bonds.
 packages installed on the Pis, the CLI provisioned from the Pi, the GUI worked
 on the Arch laptop; `keymaker-compute status` needs root or the
 `keymaker` / `keymaker-admin` group (now explained by the command itself).
+
+**Full run on 0.2.1 (2026-11-30):** compute `teton`, second Pi `keymaker`, Arch
+laptop; a WPA3 network. Images, a CSV export and a trace excerpt are in
+`docs/real-world/`.
+
+| Shown | Result |
+|---|---|
+| Install on all three devices | packages from CI; the audit reports 5 RISK items, among them the demo identity and unencrypted storage |
+| `keymaker --loop` (Pi) and `keymaker-gui` (laptop) | online over WPA3; `provisioned`, window closed, Bluetooth off, no paired device on the compute |
+| Five wrong codes, then a sixth try | refused; `locked out` (journal and wizard agree) |
+| Wrong Wi-Fi password, Python client | signed `wrong_password`, signature verified |
+| `keymaker-provision --no-finish` | `pending` at 17:43:01, `rolled_back` at 17:48:01: exactly the 5-minute fail-safe |
+| Reboot while provisioned | still `provisioned`, Bluetooth off (a new `boot_id` seen afterwards) |
+| `export-csv` | five receipts, all verified |
+| `btmon` on the compute | LE Secure Connections, max key size 16 on both sides; AES-CCM on before the first RX write; only handshake messages and encrypted records; no code, SSID or credential field, reassembled in both directions |
+
+| Found | Cause | What was done |
+|---|---|---|
+| "Check the label" after a wrong code | text older than the setup card (R16) | messages say "setup card" (catalogue, hint, help, GUI) |
+| No "tries left" after a wrong code | `keymaker` sees the compute's confirmV fail first and disconnects, so the compute never gets an M4 to answer with `attempts_left` | docs corrected; the field stays for a configurator that sends a wrong M4 |
+| Pi B used its public Bluetooth address | `Privacy` is off by default in bluetoothd; PROTOCOL §2.5 is a SHOULD | docs say how to turn it on (GUIDE §3); not tested on hardware yet |
+| Bluetooth MIDI still on the air | the compute itself offered the MIDI service; `--noplugin=midi` was active (checked with `ps`), but stops only bluetoothd's MIDI client. WirePlumber 0.5 on desktop images has its own Bluetooth MIDI monitor and creates `bluez_midi.server` by default: the likely source, not yet confirmed on the Pi | warning and workaround in COMPUTE §4.2 (disable `monitor.bluez-midi`, untested on the Pi); prefer Raspberry Pi OS Lite |
+| Session closed, then two connections failed with Authentication Failure | see below | documented |
+| Switching Bluetooth off at "Connecting" did not roll back | the result is not there yet, so the compute cancels the join (`CancelWifi`): nothing to roll back | EVIDENCE E5 uses `--no-finish` |
+
+**The reconnects, from the trace.** The last write of the first session was at
+41.66 s; at 161.69 s, 120 s later, the compute ended the session: the idle timer
+(§27.2), while `keymaker` waited at a prompt. It deleted its bond. At 169 s and
+174 s the second Pi connected again and at once asked to encrypt with the old key
+(`LE Long Term Key Request`); the compute no longer had it, so the controller
+closed the link. At 190 s a new session paired from scratch and worked. `keymaker`
+cannot have made the two failed connections: while it waits for a password it runs
+no code, and the engine reconnects only after `finish` (§26). The likely maker is
+the second Pi's bluetoothd, which still had the bond and reconnects by itself to
+devices with some profiles (MIDI among them); its journal would confirm it.
 
 ---
 
