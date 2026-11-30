@@ -15,7 +15,7 @@ enum class Security : std::uint8_t { Wpa2, Wpa3, Wpa2Wpa3, Open, Enterprise, Wep
 
 std::string_view to_string(Security s) noexcept;
 std::optional<Security> security_from_string(std::string_view s) noexcept;
-/// v1 joins Personal networks only.
+/// v1 joins Personal networks only (802.1X EAP-TLS is designed, PROTOCOL §17).
 bool is_supported(Security s) noexcept;
 
 /// One network in a scan result.
@@ -35,7 +35,7 @@ struct WifiCredentials {
     std::optional<std::string> country;
 
     /// Field rules of PROTOCOL §7.2. enterprise / wep are well-formed here;
-    /// the gateway answers them with `unsupported_security`.
+    /// the compute answers them with `unsupported_security`.
     [[nodiscard]] Status validate() const;
 };
 

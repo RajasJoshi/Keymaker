@@ -1,4 +1,4 @@
-// The provisioning engine (ARCHITECTURE §2.1) against the real gateway agent
+// The provisioning engine (ARCHITECTURE §2.1) against the real compute agent
 // over the simulated link: the agent runs on its own thread behind a
 // SimPeripheral, the engine drives it through SimRadio, the way the keymaker
 // CLI does on a real radio. Covers the happy path, wrong code, lockout, a
@@ -9,7 +9,7 @@
 #include "keymaker/cli/catalogue.hpp"
 #include "keymaker/cli/engine.hpp"
 #include "keymaker/cli/receipts.hpp"
-#include "keymaker/gateway/agent.hpp"
+#include "keymaker/compute/agent.hpp"
 #include "keymaker/link/sim.hpp"
 
 #include <atomic>
@@ -20,12 +20,12 @@
 
 using namespace keymaker;
 using namespace keymaker::test;
-using namespace keymaker::gateway;
+using namespace keymaker::compute;
 
 namespace {
 
-/// The gateway agent behind a simulated radio, on its own thread.
-class SimGateway {
+/// The compute agent behind a simulated radio, on its own thread.
+class SimCompute {
   public:
     enum class Mode : std::uint8_t {
         Normal,
@@ -33,7 +33,7 @@ class SimGateway {
         SwallowBye,      // commit on finish, but the bye never reaches the configurator
     };
 
-    explicit SimGateway(Mode mode = Mode::Normal, std::uint64_t locked_until = 0) : mode_(mode) {
+    explicit SimCompute(Mode mode = Mode::Normal, std::uint64_t locked_until = 0) : mode_(mode) {
         attempts_.state.locked_until = locked_until;
         auto p = link::sim::SimPeripheral::bind(0, "Teton-3F9A2C", 185, nullptr);
         port_ = p->port();
@@ -41,11 +41,11 @@ class SimGateway {
         (void)agent_.start(now());
         thread_ = std::thread([this] { loop(); });
     }
-    SimGateway(const SimGateway&) = delete;
-    SimGateway& operator=(const SimGateway&) = delete;
-    SimGateway(SimGateway&&) = delete;
-    SimGateway& operator=(SimGateway&&) = delete;
-    ~SimGateway() {
+    SimCompute(const SimCompute&) = delete;
+    SimCompute& operator=(const SimCompute&) = delete;
+    SimCompute(SimCompute&&) = delete;
+    SimCompute& operator=(SimCompute&&) = delete;
+    ~SimCompute() {
         stop_ = true;
         (void)link::sim::scan({port_}, std::chrono::milliseconds(200)); // unblock accept()
         thread_.join();
@@ -222,7 +222,7 @@ cli::Job job(std::string_view code = kCode) {
                     .hidden = false};
 }
 
-cli::Outcome run(SimGateway& gw, const cli::Job& j, ScriptUi& ui) {
+cli::Outcome run(SimCompute& gw, const cli::Job& j, ScriptUi& ui) {
     cli::SimRadio radio({gw.port()});
     cli::Engine engine(radio, anchor(), fast(), [] { return kNow; });
     return engine.run(j, ui);
@@ -230,8 +230,8 @@ cli::Outcome run(SimGateway& gw, const cli::Job& j, ScriptUi& ui) {
 
 } // namespace
 
-TEST(Engine, ProvisionsTheGatewayAndReturnsAVerifiableReceipt) {
-    SimGateway gw;
+TEST(Engine, ProvisionsTheComputeAndReturnsAVerifiableReceipt) {
+    SimCompute gw;
     ScriptUi ui;
     ui.passwords = {std::string(kPsk)};
     const auto out = run(gw, job(), ui);
@@ -248,7 +248,7 @@ TEST(Engine, ProvisionsTheGatewayAndReturnsAVerifiableReceipt) {
 }
 
 TEST(Engine, WrongSetupCodeFailsWithAuthFailed) {
-    SimGateway gw;
+    SimCompute gw;
     ScriptUi ui;
     const auto out = run(gw, job("1111122222"), ui);
     ASSERT_FALSE(out.ok);
@@ -256,8 +256,8 @@ TEST(Engine, WrongSetupCodeFailsWithAuthFailed) {
     EXPECT_NE(cli::message(*out.failure, "3F9A2C").find("Wrong setup code"), std::string::npos);
 }
 
-TEST(Engine, LockedOutGatewayReportsWhenToTryAgain) {
-    SimGateway gw(SimGateway::Mode::Normal, kNow + 240);
+TEST(Engine, LockedOutComputeReportsWhenToTryAgain) {
+    SimCompute gw(SimCompute::Mode::Normal, kNow + 240);
     ScriptUi ui;
     const auto out = run(gw, job(), ui);
     ASSERT_FALSE(out.ok);
@@ -266,7 +266,7 @@ TEST(Engine, LockedOutGatewayReportsWhenToTryAgain) {
     EXPECT_NE(cli::message(*out.failure, "3F9A2C").find("4 minutes"), std::string::npos);
 }
 
-TEST(Engine, MissingGatewayIsNotFound) {
+TEST(Engine, MissingComputeIsNotFound) {
     cli::SimRadio radio({1}); // nothing listens on port 1
     cli::EngineConfig cfg = fast();
     cfg.find_timeout = std::chrono::milliseconds(300);
@@ -279,7 +279,7 @@ TEST(Engine, MissingGatewayIsNotFound) {
 }
 
 TEST(Engine, WrongPasswordThenRetryInTheSameSession) {
-    SimGateway gw;
+    SimCompute gw;
     ScriptUi ui;
     ui.passwords = {"not-the-password", std::string(kPsk)};
     ui.retries = {true};
@@ -289,14 +289,14 @@ TEST(Engine, WrongPasswordThenRetryInTheSameSession) {
     EXPECT_EQ(gw.failures(), 0U) << "the right code cleared the attempt counter";
 }
 
-TEST(Engine, ChoosesFromTheNetworksTheGatewaySees) {
-    SimGateway gw;
+TEST(Engine, ChoosesFromTheNetworksTheComputeSees) {
+    SimCompute gw;
     ScriptUi ui;
     ui.network_choice = std::string(kSsid);
     ui.passwords = {std::string(kPsk)};
     cli::Job j = job();
     j.ssid.reset();
-    j.security.reset(); // taken from the gateway's scan
+    j.security.reset(); // taken from the compute's scan
     const auto out = run(gw, j, ui);
     ASSERT_TRUE(out.ok);
     ASSERT_EQ(ui.offered.size(), 2U);
@@ -304,7 +304,7 @@ TEST(Engine, ChoosesFromTheNetworksTheGatewaySees) {
 }
 
 TEST(Engine, LinkLostBeforeFinishIsConfirmedWithGetResult) {
-    SimGateway gw(SimGateway::Mode::DropAfterResult);
+    SimCompute gw(SimCompute::Mode::DropAfterResult);
     ScriptUi ui;
     ui.passwords = {std::string(kPsk)};
     const auto out = run(gw, job(), ui);
@@ -315,16 +315,22 @@ TEST(Engine, LinkLostBeforeFinishIsConfirmedWithGetResult) {
 }
 
 TEST(Engine, ByeLostAfterCommitIsReportedAsProbablyCommitted) {
-    SimGateway gw(SimGateway::Mode::SwallowBye);
+    SimCompute gw(SimCompute::Mode::SwallowBye);
     ScriptUi ui;
     ui.passwords = {std::string(kPsk)};
     const auto out = run(gw, job(), ui);
     ASSERT_TRUE(out.ok);
-    EXPECT_FALSE(out.confirmed) << "no bye, and the gateway stopped advertising";
+    EXPECT_FALSE(out.confirmed) << "no bye, and the compute stopped advertising";
     EXPECT_TRUE(ui.saw("reconnecting"));
 }
 
 TEST(Engine, EveryFailureCodeHasCatalogueText) {
+    // Every reason a compute can sign has text (PROTOCOL §7.3).
+    for (auto r = static_cast<std::uint8_t>(FailureReason::WrongPassword);
+         r <= static_cast<std::uint8_t>(FailureReason::DeviceError); ++r) {
+        const std::string_view code = to_string(static_cast<FailureReason>(r));
+        EXPECT_NE(std::ranges::find(cli::catalogue_codes(), code), cli::catalogue_codes().end()) << code;
+    }
     for (const std::string_view code : cli::catalogue_codes()) {
         cli::Failure f;
         f.code = std::string(code);

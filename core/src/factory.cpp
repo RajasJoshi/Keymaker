@@ -147,6 +147,45 @@ std::string issue_cert(const CaSigner& ca, const crypto::EcKey& device_key, std:
     return {pem.begin(), pem.end()}; // a certificate is public
 }
 
+using ReqPtr = std::unique_ptr<X509_REQ, ossl::Deleter<X509_REQ_free>>;
+
+/// The record and code for a new identity: one scrypt run.
+std::pair<SetupCode, SecureBytes> new_code_and_record(std::string_view device_id) {
+    SetupCode code = SetupCode::random();
+    const spake2plus::VerifierRecord record = spake2plus::make_record(spake2plus::derive_secrets(code, device_id));
+    SecureBytes verifier;
+    append(verifier, R"({"v":1,"w0":")");
+    append_hex(verifier, record.w0.bytes);
+    append(verifier, R"(","L":")");
+    append_hex(verifier, record.L);
+    append(verifier, R"("})");
+    return {std::move(code), std::move(verifier)};
+}
+
+/// The serialNumber entry of a request's subject, or "".
+std::string subject_serial(const X509_REQ* req) {
+    const X509_NAME* name = X509_REQ_get_subject_name(req);
+    const int idx = X509_NAME_get_index_by_NID(name, NID_serialNumber, -1);
+    if (idx < 0) {
+        return {};
+    }
+    const ASN1_STRING* s = X509_NAME_ENTRY_get_data(X509_NAME_get_entry(name, idx));
+    unsigned char* utf8 = nullptr;
+    const int n = ASN1_STRING_to_UTF8(&utf8, s);
+    if (n <= 0 || utf8 == nullptr) {
+        ossl::drain_errors();
+        return {};
+    }
+    // C-interop: ASN1_STRING_to_UTF8 returned exactly n bytes at utf8.
+#pragma clang unsafe_buffer_usage begin
+    std::string out(reinterpret_cast<const char*>(utf8), static_cast<std::size_t>(n)); // NOLINT
+#pragma clang unsafe_buffer_usage end
+    OPENSSL_free(utf8);
+    return out;
+}
+
+} // namespace
+
 SecureBytes private_key_pem(const crypto::EcKey& key) {
     // Secure-heap memory BIO: OpenSSL clears it when freed.
     const ossl::BioPtr bio(BIO_new(BIO_s_secmem()));
@@ -156,7 +195,32 @@ SecureBytes private_key_pem(const crypto::EcKey& key) {
     return bio_contents(bio.get());
 }
 
-} // namespace
+Result<std::string> certificate_request(const crypto::EcKey& key, std::string_view device_id) {
+    if (!valid_device_id(device_id)) {
+        return fail(ErrorKind::Invalid, "device ID must be 6 uppercase hex characters, like 3F9A2C");
+    }
+    const ReqPtr req(X509_REQ_new());
+    const NamePtr subject(X509_NAME_new());
+    if (!req || !subject || X509_REQ_set_version(req.get(), X509_REQ_VERSION_1) != 1) {
+        ossl::fatal("X509_REQ_new");
+    }
+    add_name(subject.get(), NID_commonName, std::string(kNamePrefix) + std::string(device_id));
+    add_name(subject.get(), NID_serialNumber, std::string(device_id));
+    if (X509_REQ_set_subject_name(req.get(), subject.get()) != 1 || X509_REQ_set_pubkey(req.get(), key.native()) != 1) {
+        ossl::fatal("X509_REQ subject / key");
+    }
+    const ossl::MdPtr sha256 = ossl::fetch_md("SHA256");
+    if (X509_REQ_sign(req.get(), key.native(), sha256.get()) <= 0) {
+        ossl::drain_errors(); // a TPM or token key can refuse (locked, wrong PIN)
+        return fail(ErrorKind::Invalid, "the device key could not sign the certificate request");
+    }
+    const ossl::BioPtr bio(BIO_new(BIO_s_mem()));
+    if (!bio || PEM_write_bio_X509_REQ(bio.get(), req.get()) != 1) {
+        ossl::fatal("PEM_write_bio_X509_REQ");
+    }
+    const SecureBytes pem = bio_contents(bio.get());
+    return std::string(pem.begin(), pem.end()); // a request is public
+}
 
 bool valid_device_id(std::string_view id) noexcept {
     if (id.size() != 6) {
@@ -203,7 +267,11 @@ CaSigner::~CaSigner() {
     X509_free(cert_);
 }
 
-Secret Identity::label_qr() const {
+std::string Identity::device_label() const {
+    return "TETON:1;ID=" + device_id + ";";
+}
+
+Secret Identity::setup_card() const {
     SecureBytes out;
     append(out, "TETON:1;ID=");
     append(out, device_id);
@@ -225,19 +293,46 @@ Result<Identity> personalize(const CaSigner& ca, std::string_view device_id, std
     if (!key) {
         return fail(key.error());
     }
-    SetupCode code = SetupCode::random();
-    const spake2plus::VerifierRecord record = spake2plus::make_record(spake2plus::derive_secrets(code, device_id));
-
-    SecureBytes verifier;
-    append(verifier, R"({"v":1,"w0":")");
-    append_hex(verifier, record.w0.bytes);
-    append(verifier, R"(","L":")");
-    append_hex(verifier, record.L);
-    append(verifier, R"("})");
-
+    auto [code, verifier] = new_code_and_record(device_id);
     return Identity{.device_id = std::string(device_id),
                     .cert_pem = issue_cert(ca, *key, device_id, now_unix, validity_days),
                     .key_pem = private_key_pem(*key),
+                    .verifier_json = std::move(verifier),
+                    .setup_code = std::move(code)};
+}
+
+Result<Identity> personalize_request(const CaSigner& ca, std::string_view csr_pem, std::uint64_t now_unix,
+                                     std::uint32_t validity_days) {
+    if (validity_days == 0 || validity_days > 36500) {
+        return fail(ErrorKind::Invalid, "validity must be 1-36500 days");
+    }
+    if (csr_pem.size() > 16384) {
+        return fail(ErrorKind::Invalid, "certificate request too large");
+    }
+    const ossl::BioPtr bio(BIO_new_mem_buf(csr_pem.data(), ossl::to_int(csr_pem.size())));
+    const ReqPtr req(bio ? PEM_read_bio_X509_REQ(bio.get(), nullptr, nullptr, nullptr) : nullptr);
+    if (!req) {
+        ossl::drain_errors();
+        return fail(ErrorKind::Invalid, "not a PEM certificate request");
+    }
+    EVP_PKEY* pub = X509_REQ_get0_pubkey(req.get());
+    // Proof of possession: the request is signed by the key it certifies.
+    if (pub == nullptr || X509_REQ_verify(req.get(), pub) != 1) {
+        ossl::drain_errors();
+        return fail(ErrorKind::Invalid, "the certificate request's signature does not verify");
+    }
+    auto key = crypto::EcKey::from_native(pub);
+    if (!key) {
+        return fail(ErrorKind::Invalid, "the certificate request's key is not P-256");
+    }
+    const std::string device_id = subject_serial(req.get());
+    if (!valid_device_id(device_id)) {
+        return fail(ErrorKind::Invalid, "the certificate request does not name a device ID (serialNumber)");
+    }
+    auto [code, verifier] = new_code_and_record(device_id);
+    return Identity{.device_id = device_id,
+                    .cert_pem = issue_cert(ca, *key, device_id, now_unix, validity_days),
+                    .key_pem = {},
                     .verifier_json = std::move(verifier),
                     .setup_code = std::move(code)};
 }

@@ -1,0 +1,110 @@
+#!/bin/bash
+# keymaker-compute-audit: read-only check of what brief physical access or a
+# copied SD card could reach on this compute (docs/COMPUTE.md §7.2,
+# docs/SECURITY_MODEL.md R5, R17, R19). It changes nothing.
+#
+#   sudo keymaker-compute-audit
+#
+# Each line is "ok", "WARN" (weaker than production should be) or "RISK"
+# (production must fix it). Exit 1 when there is any RISK, 0 otherwise.
+set -u
+
+STATE=${STATE_DIRECTORY:-/var/lib/keymaker}
+ID="$STATE/identity"
+risks=0
+
+line() { printf '  %-5s %-26s %s\n' "$1" "$2" "$3"; }
+ok() { line ok "$1" "$2"; }
+warn() { line WARN "$1" "$2"; }
+risk() { line RISK "$1" "$2"; risks=$((risks + 1)); }
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "keymaker-compute-audit: run as root (sudo) to see every check" >&2
+fi
+
+echo "== identity ($ID)"
+if [ -e "$ID/device.key.uri" ]; then
+    ok "device key" "held by a provider: $(head -c 80 "$ID/device.key.uri")"
+elif [ -e "$ID/device.key" ]; then
+    warn "device key" "a file: copying the storage copies it (R5; production: TPM or secure element)"
+else
+    risk "device key" "missing: no identity installed"
+fi
+for f in "$ID" "$ID/device.key" "$ID/verifier.json"; do
+    [ -e "$f" ] || continue
+    perm=$(stat -c '%a %U' "$f")
+    case "$perm" in
+        "700 keymaker" | "600 keymaker") ok "$(basename "$f")" "$perm" ;;
+        *) risk "$(basename "$f")" "$perm (expected 600/700, owner keymaker)" ;;
+    esac
+done
+if [ -e "$ID/device-id" ] && [ "$(cat "$ID/device-id" 2>/dev/null)" = "3F9A2C" ]; then
+    risk "demo identity" "Teton-3F9A2C is the public demo identity: personalise this compute"
+fi
+if [ -e /dev/tpmrm0 ] || [ -e /dev/tpm0 ]; then
+    ok "TPM" "present"
+else
+    warn "TPM" "none: keys and storage encryption cannot be bound to this device (R5, R19)"
+fi
+
+echo "== storage"
+src=$(findmnt -no SOURCE --target "$STATE" 2>/dev/null || true)
+if [ -n "$src" ] && lsblk -s -no TYPE "$src" 2>/dev/null | grep -qx crypt; then
+    ok "encrypted storage" "$STATE is on an encrypted device"
+else
+    risk "encrypted storage" "$STATE (${src:-unknown}) is not encrypted: a removed SD card reveals the identity and Wi-Fi password (R19)"
+fi
+
+echo "== local interfaces"
+if grep -Eq 'console=(serial[0-9]|ttyAMA[0-9]|ttyS[0-9])' /proc/cmdline 2>/dev/null; then
+    risk "serial console" "kernel console on a serial port (/proc/cmdline)"
+else
+    ok "serial console" "not on the kernel command line"
+fi
+if systemctl list-units 'serial-getty@*' --state=active --no-legend 2>/dev/null | grep -q .; then
+    risk "serial login" "a serial-getty login is active"
+else
+    ok "serial login" "no serial login"
+fi
+if command -v rpi-eeprom-config >/dev/null 2>&1; then
+    conf=$(rpi-eeprom-config 2>/dev/null || true)
+    order=$(printf '%s\n' "$conf" | sed -n 's/^BOOT_ORDER=0x//p' | tail -1)
+    # Read right to left: 1 SD, 2 network, 4 USB mass storage, 5 BCM USB, 6 NVMe, f restart.
+    if [ -z "$order" ]; then
+        warn "boot order" "not set (EEPROM default may include USB and network boot)"
+    elif printf '%s' "$order" | grep -q '[245]'; then
+        risk "boot order" "BOOT_ORDER=0x$order allows USB or network boot"
+    else
+        ok "boot order" "BOOT_ORDER=0x$order"
+    fi
+    if printf '%s\n' "$conf" | grep -q '^SIGNED_BOOT=1'; then
+        ok "signed boot" "SIGNED_BOOT=1"
+    else
+        warn "signed boot" "off: a modified OS image would boot (Raspberry Pi secure boot, R19)"
+    fi
+fi
+if command -v sshd >/dev/null 2>&1; then
+    if sshd -T 2>/dev/null | grep -qi '^passwordauthentication yes'; then
+        warn "ssh" "password login allowed (keys only for production)"
+    else
+        ok "ssh" "no password login"
+    fi
+fi
+
+echo "== network"
+if command -v nmcli >/dev/null 2>&1; then
+    mgmt=$(nmcli -g 802-11-wireless-security.key-mgmt connection show "Keymaker Wi-Fi" 2>/dev/null || true)
+    case "$mgmt" in
+        wpa-eap*) ok "Wi-Fi" "802.1X EAP-TLS with this compute's own certificate" ;;
+        wpa-psk | sae) warn "Wi-Fi" "shared site password ($mgmt): use an isolated SSID or VLAN (R17)" ;;
+        "") ok "Wi-Fi" "not provisioned" ;;
+        *) warn "Wi-Fi" "key management $mgmt" ;;
+    esac
+fi
+
+echo
+if [ "$risks" -gt 0 ]; then
+    echo "$risks RISK item(s): see docs/COMPUTE.md §7.2 before deploying this compute."
+    exit 1
+fi
+echo "No RISK items."

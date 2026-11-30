@@ -131,14 +131,14 @@ Result<ConfigEvent> ConfiguratorSession::handle_inner(ByteView raw) {
         if (st == nullptr) {
             return fail(ErrorKind::Protocol, "unexpected device_auth");
         }
-        // 1. A genuine Teton gateway signed this handshake.
+        // 1. A genuine Teton compute signed this handshake.
         const crypto::Hash th2 = crypto::transcript_hash("device-auth", {m1_, st->m2});
         if (!crypto::verify(st->device.key, th2, da->sig)) {
             return fail(ErrorKind::BadSignature, "device signature invalid");
         }
         // 2. It also knows the setup code (SPAKE2+ confirmV).
         if (!crypto::equal_ct(da->confirm, st->keys.confirm_v)) {
-            return fail(ErrorKind::WrongCode, "the setup code does not match this gateway");
+            return fail(ErrorKind::WrongCode, "the setup code does not match this compute");
         }
         Bytes m4 = msg::confirm(st->keys.confirm_p);
         const crypto::Hash th = crypto::transcript_hash("session", {m1_, st->m2, raw, m4});

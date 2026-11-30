@@ -1,23 +1,26 @@
 # CI: the full safety gate on Ubuntu 24.04, amd64 and arm64, and the .deb
-# packages + SBOMs for Ubuntu 24.04 and Debian 13: teton-gateway for the
-# gateway, keymaker (the CLI, Stage 4) for the provisioning device. Runs
-# on pushes to main, dev and stage* branches, on stage-*/v* tags, on pull
-# requests, and by hand (workflow_dispatch; GitHub shows that button only once
-# this file is on the default branch). Signing and release: Stage 6.
+# packages + SBOMs for Ubuntu 24.04 and Debian 13: teton-compute for the
+# compute, keymaker (the CLI and GUI) for the provisioning device; plus the
+# Arch Linux keymaker package (x86_64). Runs on pushes to
+# main, dev and stage* branches, on stage-* tags, on pull requests, and by
+# hand (workflow_dispatch; GitHub shows that button only once this file is on
+# the default branch). v* tags run it through release.yml (workflow_call),
+# which then attests the packages and drafts the release (docs/RELEASE.md).
 name: ci
 
 on:
   push:
     branches: [main, dev, 'stage*']
-    tags: ['stage-*', 'v*']
+    tags: ['stage-*']
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}  # github.workflow is the caller's name under release.yml
   cancel-in-progress: true
 
 env:
@@ -30,7 +33,7 @@ jobs:
     name: reference vectors + demo PKI
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-cryptography openssl
       - run: openssl verify -CAfile demo/pki/teton-demo-root-ca.crt tests/vectors/vector-device.crt
       - run: python3 tests/vectors/generate.py --check
@@ -39,7 +42,7 @@ jobs:
     name: clang-format
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-format-19
       - run: git ls-files '*.cpp' '*.hpp' | xargs clang-format-19 --dry-run --Werror
 
@@ -56,7 +59,7 @@ jobs:
           - { preset: release,    arch: arm64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Toolchain
         run: |
           sudo apt-get update
@@ -71,7 +74,7 @@ jobs:
       - run: ctest --preset ${{ matrix.preset }}
       - name: Verify binary hardening
         if: matrix.preset == 'release'
-        run: scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/gateway/keymaker-gateway build/release/cli/keymaker
+        run: scripts/check-hardening.sh build/release/tests/keymaker_tests build/release/compute/keymaker-compute build/release/cli/keymaker
       - name: Wi-Fi password and setup code must not appear on the simulated air
         run: |
           ls build/${{ matrix.preset }}/tests/air-capture-*.txt
@@ -79,18 +82,25 @@ jobs:
           if grep -l -e 'Wing4-Clinical' -e '4821390756' build/${{ matrix.preset }}/tests/air-capture-*.txt; then
             echo "secret found on the simulated air"; exit 1
           fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: air-capture-${{ matrix.preset }}-${{ matrix.arch }}
           path: build/${{ matrix.preset }}/tests/air-capture-*.txt
           if-no-files-found: ignore
 
+  python-lint:
+    name: python lint (ruff)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: pipx run ruff==0.17.6 check .  # rules in ruff.toml
+
   tidy:
     name: clang-tidy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 clang-tidy-19 libclang-rt-19-dev \
@@ -102,7 +112,7 @@ jobs:
     name: fuzz smoke (60 s per target)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends clang-19 libclang-rt-19-dev \
@@ -110,13 +120,13 @@ jobs:
       - run: cmake --preset fuzz
       - run: cmake --build --preset fuzz
       - run: fuzz/smoke.sh 60
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: fuzz-crashes
           path: build/fuzz/corpus/artifacts/
 
-  gateway-deb:
+  compute-deb:
     name: .deb packages (${{ matrix.distro }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -134,24 +144,88 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates git clang-19 lld-19 binutils \
             cmake ninja-build libssl-dev nlohmann-json3-dev libgtest-dev pkgconf \
-            libglib2.0-dev libnm-dev libsystemd-dev dbus dpkg-dev file python3 python3-cryptography
-      - uses: actions/checkout@v7
+            libglib2.0-dev libnm-dev libsystemd-dev dbus dpkg-dev file python3 python3-cryptography \
+            python3-venv desktop-file-utils
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: cmake --preset release -DKEYMAKER_PACKAGE_SUFFIX=${{ matrix.distro }}
       - run: cmake --build --preset release
       - run: ctest --preset release
-      - run: scripts/check-hardening.sh build/release/gateway/keymaker-gateway
+      - run: scripts/check-hardening.sh build/release/compute/keymaker-compute
       - name: Package
         run: cd build/release && cpack -G DEB
       - name: Inspect packages
         run: |
-          ls build/release/teton-gateway_*.deb build/release/keymaker_*.deb
+          ls build/release/teton-compute_*.deb build/release/keymaker_*.deb build/release/keymaker-demo-factory_*.deb
+          dpkg-deb --contents build/release/keymaker-demo-factory_*.deb | grep -q './usr/share/keymaker/demo-factory/teton-demo-root-ca.key'
+          if dpkg-deb --contents build/release/keymaker_*.deb | grep -q 'root-ca.key'; then
+            echo "::error::the keymaker package must never carry a CA key"; exit 1
+          fi
           for deb in build/release/*.deb; do dpkg-deb --info "$deb"; dpkg-deb --contents "$deb"; done
-      - name: SBOM (SPDX)
+          desktop-file-validate packaging/configurator/*.desktop
+          dpkg-deb --contents build/release/keymaker_*.deb | grep -q './usr/share/applications/com.example.Keymaker.desktop'
+          dpkg-deb --contents build/release/keymaker_*.deb | grep -q './usr/bin/keymaker-gui'
+      - name: SBOM (SPDX 3.0.1)
         run: |
           for deb in build/release/*.deb; do scripts/make-sbom.py "$deb" > "${deb%.deb}.spdx.json"; done
-      - uses: actions/upload-artifact@v7
+          # Checked against the SPDX 3.0.1 model (SHACL); read-only, never part of a package.
+          python3 -m venv /tmp/spdx && /tmp/spdx/bin/pip install --quiet spdx3-validate==0.0.7
+          for sbom in build/release/*.spdx.json; do /tmp/spdx/bin/spdx3-validate --json "$sbom"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: keymaker-packages-${{ matrix.distro }}-${{ matrix.arch }}
           path: |
             build/release/*.deb
             build/release/*.spdx.json
+
+  arch-package:
+    name: Arch Linux package (keymaker, x86_64)
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Toolchain and libraries
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git cmake ninja clang nlohmann-json gtest pkgconf python \
+            python-cryptography glib2 openssl bluez python-gobject gtk4 desktop-file-utils libarchive binutils file
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: pkgver matches the project version
+        run: |
+          want=$(sed -n 's/^project(keymaker VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt)
+          have=$(sed -n 's/^pkgver=\([0-9.]*\).*/\1/p' packaging/arch/PKGBUILD)
+          [ "$want" = "$have" ] || { echo "::error::PKGBUILD pkgver $have != project version $want"; exit 1; }
+      - name: makepkg (build, all tests, package; makepkg refuses to run as root)
+        run: |
+          useradd -m builder
+          chown -R builder: .
+          su builder -c 'cd packaging/arch && makepkg --noconfirm'
+      - name: Inspect, install, run
+        run: |
+          pkg=$(ls packaging/arch/keymaker-*.pkg.tar.zst)
+          pacman -Qlp "$pkg"
+          pacman -U --noconfirm "$pkg"
+          keymaker --version
+          keymaker-gui --help
+          desktop-file-validate /usr/share/applications/com.example.Keymaker.desktop \
+            /usr/share/applications/keymaker-terminal.desktop
+          # makepkg strips the packaged binary, and the "in our code" checks
+          # find Keymaker's functions by their symbols. So check the unstripped
+          # build output, and show the installed binary has exactly its code
+          # (strip removes symbols only; .text stays byte for byte the same).
+          built=packaging/arch/src/build/cli/keymaker
+          scripts/check-hardening.sh "$built"
+          objcopy -O binary --only-section=.text "$built" /tmp/built.text
+          objcopy -O binary --only-section=.text /usr/bin/keymaker /tmp/installed.text
+          cmp /tmp/built.text /tmp/installed.text && echo "installed keymaker: same .text as the checked build"
+      - name: SBOM (SPDX 3.0.1)
+        run: |
+          for pkg in packaging/arch/keymaker-*.pkg.tar.zst; do
+            scripts/make-sbom.py "$pkg" > "${pkg%.pkg.tar.zst}.spdx.json"
+          done
+          python -m venv /tmp/spdx && /tmp/spdx/bin/pip install --quiet spdx3-validate==0.0.7
+          for sbom in packaging/arch/*.spdx.json; do /tmp/spdx/bin/spdx3-validate --json "$sbom"; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keymaker-packages-arch-x86_64
+          path: |
+            packaging/arch/*.pkg.tar.zst
+            packaging/arch/*.spdx.json
+

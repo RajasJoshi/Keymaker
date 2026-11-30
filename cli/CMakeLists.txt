@@ -22,7 +22,7 @@ if(NOT KEYMAKER_FUZZ)
     pkg_check_modules(KEYMAKER_CLI_GIO IMPORTED_TARGET gio-2.0>=2.80)
   endif()
   add_executable(keymaker main.cpp)
-  target_link_libraries(keymaker PRIVATE keymaker::cli keymaker::gateway nlohmann_json::nlohmann_json)
+  target_link_libraries(keymaker PRIVATE keymaker::cli keymaker::compute nlohmann_json::nlohmann_json)
   target_compile_definitions(keymaker PRIVATE KEYMAKER_VERSION="${PROJECT_VERSION}"
                              KEYMAKER_SOURCE_CA="${PROJECT_SOURCE_DIR}/demo/pki/teton-demo-root-ca.crt")
   if(KEYMAKER_CLI_GIO_FOUND)

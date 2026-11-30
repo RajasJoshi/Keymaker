@@ -1,4 +1,5 @@
-// The device label: TETON:1;ID=3F9A2C;CODE=1234567890;  (PROTOCOL §10)
+// The setup card: TETON:1;ID=3F9A2C;CODE=1234567890;  (PROTOCOL §10). The
+// label on the compute itself carries only TETON:1;ID=3F9A2C; (R16).
 #pragma once
 
 #include "keymaker/bytes.hpp"
@@ -31,7 +32,7 @@ class SetupCode {
     Secret digits_;
 };
 
-/// What the technician reads off the device label.
+/// What the technician scans from the setup card.
 struct Label {
     std::string device_id;
     SetupCode setup_code;

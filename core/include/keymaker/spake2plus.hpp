@@ -1,12 +1,12 @@
 // SPAKE2+ (RFC 9383), ciphersuite P256-SHA256-HKDF-HMAC-SHA256 (PROTOCOL §4).
 //
 // The configurator is the Prover: it knows the setup code from the label.
-// The gateway is the Verifier: the factory stores only the registration record
+// The compute is the Verifier: the factory stores only the registration record
 // (w0, L = w1*P), never the code itself.
 //
 // What this gives: both sides prove they know the code at the same time, and a
 // wrong guess reveals nothing that can be tested offline. Each connection is
-// worth exactly one guess, which the gateway's lockout limits.
+// worth exactly one guess, which the compute's lockout limits.
 //
 // Built on OpenSSL's P-256 point arithmetic. Secret scalars live in
 // BN_secure memory with BN_FLG_CONSTTIME, and every scalar multiplication is a
@@ -31,7 +31,7 @@ inline constexpr std::size_t kScalarLen = 32;
 inline constexpr std::size_t kConfirmLen = 32;
 /// scrypt cost for w0/w1 (PROTOCOL §4.1): 128 MiB and about 0.3 s per
 /// derivation on a laptop. Only the factory (once per device) and the
-/// configurator (once per session) pay it; the gateway never derives anything,
+/// configurator (once per session) pay it; the compute never derives anything,
 /// so the cost lands on whoever tries codes against a stolen record.
 inline constexpr crypto::ScryptParams kScrypt{.n = std::uint64_t{1} << 17U, .r = 8, .p = 1};
 inline constexpr std::string_view kContext = "TETON-PROV-v1|spake2plus";
@@ -57,7 +57,7 @@ struct ProverSecrets {
     static Result<ProverSecrets> from_bytes(ByteView w0, ByteView w1);
 };
 
-/// The registration record the gateway stores: w0 and L = w1*P.
+/// The registration record the compute stores: w0 and L = w1*P.
 struct VerifierRecord {
     Scalar w0;
     Point L{};

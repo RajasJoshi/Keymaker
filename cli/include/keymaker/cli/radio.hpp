@@ -1,4 +1,4 @@
-// The configurator's view of the radio (ARCHITECTURE §2.1): find a gateway by
+// The configurator's view of the radio (ARCHITECTURE §2.1): find a compute by
 // its device ID, connect, pair, and move ATT chunks. BlueZ implements it on a
 // real adapter (cli/bluez/), SimRadio on the simulated link (tests, demos).
 #pragma once
@@ -16,7 +16,7 @@
 
 namespace keymaker::cli {
 
-/// One connected, paired gateway.
+/// One connected, paired compute.
 class Connection {
   public:
     Connection() = default;
@@ -24,7 +24,7 @@ class Connection {
     Connection& operator=(const Connection&) = delete;
     Connection(Connection&&) = delete;
     Connection& operator=(Connection&&) = delete;
-    /// Disconnects and forgets the gateway: no bond is kept (PROTOCOL §2.5).
+    /// Disconnects and forgets the compute: no bond is kept (PROTOCOL §2.5).
     virtual ~Connection() = default;
 
     /// Negotiated ATT MTU.
@@ -53,7 +53,7 @@ class Radio {
     virtual Result<std::unique_ptr<Connection>> connect(std::string_view device_id) = 0;
 };
 
-/// Simulated gateways on localhost ports (link/sim.hpp).
+/// Simulated computes on localhost ports (link/sim.hpp).
 class SimRadio final : public Radio {
   public:
     explicit SimRadio(std::vector<std::uint16_t> ports) : ports_(std::move(ports)) {}

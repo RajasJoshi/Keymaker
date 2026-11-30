@@ -1,7 +1,7 @@
-// Gateway side of one BLE session (PROTOCOL §4-§8).
+// Compute side of one BLE session (PROTOCOL §4-§8).
 //
 // Feed each reassembled message to DeviceSession::handle(); it returns
-// DeviceEvents: messages to send, requests for the gateway to act on
+// DeviceEvents: messages to send, requests for the compute to act on
 // (scan, join Wi-Fi, get the last result, finish), or an instruction to close
 // the connection.
 #pragma once
@@ -22,7 +22,7 @@
 
 namespace keymaker::device {
 
-/// The gateway's factory identity. It holds the SPAKE2+ registration record
+/// The compute's factory identity. It holds the SPAKE2+ registration record
 /// (w0, L), never the setup code itself.
 struct DeviceIdentity {
     std::string device_id;
@@ -34,12 +34,17 @@ struct DeviceIdentity {
     static Result<std::shared_ptr<const DeviceIdentity>> from_pem(std::string_view device_id, std::string_view cert_pem,
                                                                   std::string_view key_pem,
                                                                   spake2plus::VerifierRecord verifier);
+    /// The same with a key already loaded (a TPM or token key, R5). Refuses a
+    /// key that does not belong to the certificate.
+    static Result<std::shared_ptr<const DeviceIdentity>> from_key(std::string_view device_id, std::string_view cert_pem,
+                                                                  crypto::EcKey key,
+                                                                  spake2plus::VerifierRecord verifier);
 };
 
 /// Persisted setup-code attempt state (PROTOCOL §6). Every SPAKE2+ run counts
-/// as an attempt from the moment the gateway answers it until the configurator
+/// as an attempt from the moment the compute answers it until the configurator
 /// proves the right code. Stored on disk by the
-/// gateway so a reboot cannot reset the lockout.
+/// compute so a reboot cannot reset the lockout.
 struct AttemptState {
     std::uint32_t failures = 0;
     std::uint64_t locked_until = 0; // unix seconds
@@ -47,7 +52,7 @@ struct AttemptState {
     bool operator==(const AttemptState&) const = default;
 };
 
-/// Where the gateway persists AttemptState. save() must be atomic and durable
+/// Where the compute persists AttemptState. save() must be atomic and durable
 /// before returning. load() reports a damaged or unreadable store as an error
 /// (a missing store is a fresh AttemptState, not an error). On either error
 /// the session fails closed: nothing derived from the SPAKE2+ record is sent.
@@ -98,7 +103,7 @@ struct CloseEvent {
 };
 using DeviceEvent = std::variant<SendEvent, RequestEvent, CloseEvent>;
 
-/// One BLE session on the gateway. Holds a shared reference to the identity,
+/// One BLE session on the compute. Holds a shared reference to the identity,
 /// so the identity can never be destroyed while a session uses it.
 class DeviceSession {
   public:

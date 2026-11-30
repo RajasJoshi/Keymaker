@@ -1,0 +1,9 @@
+# Python lint for the GUI, test harnesses, vectors and scripts (CI job "python lint").
+line-length = 120
+target-version = "py312"  # Ubuntu 24.04's python3
+extend-exclude = [".claude"]  # the owner's commit guard: never edited here
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "I", "SIM", "RUF", "PLW", "FURB", "EXE"]
+# One-line ternaries make the SPAKE2+ reference arithmetic harder to check.
+ignore = ["SIM108"]

@@ -12,7 +12,7 @@ extension are rejected, §4.4. Stage 3 changed how a second configurator is
 refused, §2.3: the device no longer sends it a `busy` error message, because
 a notification would also reach the configurator in session. The Stage 3
 hardware test showed that Linux refuses pairing from a configurator that asks
-to bond when the gateway is not bondable, so the gateway is now bondable while
+to bond when the compute is not bondable, so the compute is now bondable while
 unprovisioned and deletes every bond itself, §2.5. After stage 3,
 the setup code grew from 8 to 10 digits, §6 and §10, and the registration
 record is derived with scrypt instead of PBKDF2, §4.1, so that a stolen record
@@ -22,19 +22,23 @@ bytes, §2.4: at an ATT MTU above 516 a chunk used to be longer, which BlueZ
 silently truncates. Chunks at an MTU up to 516 are unchanged. It also showed
 that "Secure Connections only" and Just Works contradict each other: Secure
 Connections Only mode admits only authenticated (MITM) pairing, so Linux drops
-every Just Works link once the mode is really in effect. The gateway now runs
+every Just Works link once the mode is really in effect. The compute now runs
 Secure Connections in "on" mode; configurators must still use LE Secure
-Connections, §2.5, and the threat table records what the gateway cannot
+Connections, §2.5, and the threat table records what the compute cannot
 enforce, §15. Stage 4 added a setup window, §2.1: an unprovisioned device
 accepts setup for 15 minutes after boot, a reset or a local request, not
 indefinitely. It also made the device commit only on `finish`, §7.4: a joined
 network that no configurator confirms within a 5-minute fail-safe is rolled
 back. A configurator that lost the link fetches the result again with the new
 `get_result` request, §7.6, which may answer with the new in-record error
-`no_result`, §7.5.)
+`no_result`, §7.5. On 2026-11-30, for the risk register
+(`docs/SECURITY_MODEL.md` §11): the label split into a device label with only
+the ID and a removable setup card with the code, §10 (R16), with no change to
+any message. Technician certificates (§16, R2, R4) and 802.1X EAP-TLS (§17,
+R17) are specified but not built.)
 
 This document is the single source of truth. The C++23 core library
-(`core/`, `keymaker_core`), shared by the gateway agent and the command-line
+(`core/`, `keymaker_core`), shared by the compute agent and the command-line
 configurator, implements it.
 `tests/vectors/` pins every deterministic value.
 
@@ -48,7 +52,7 @@ standard Base64 (RFC 4648 §4) **with** padding.
 
 | Role | Who | Proves | With |
 |---|---|---|---|
-| **Device** | Teton gateway (BLE + Wi-Fi) | it is a genuine Teton device **and** it knows this device's setup code | P-256 key + certificate chained to the Teton CA; SPAKE2+ registration record |
+| **Device** | Teton compute (BLE + Wi-Fi) | it is a genuine Teton device **and** it knows this device's setup code | P-256 key + certificate chained to the Teton CA; SPAKE2+ registration record |
 | **Configurator** | `keymaker` command-line tool | physical access to *this* device | 10-digit setup code printed on the device label (SPAKE2+) |
 
 Properties:
@@ -77,9 +81,11 @@ Properties:
 * Only while the device is **unprovisioned** (factory-new or after `reset`)
   **and its setup window is open**.
 * The setup window opens for **15 minutes** (configurable on the device, 1–60
-  minutes) when an unprovisioned device boots, after a `reset`, and on a local
-  request through the device's own interface (for example a button wired to
-  it; GATEWAY.md). It never opens over the radio.
+  minutes) when an unprovisioned device boots, after a `reset`, and on an
+  authorised local request (`keymaker-compute open-window` by root or the
+  compute application's administrator; COMPUTE.md). It never opens over the
+  radio, and never through a button or a power-cycle pattern: brief physical
+  access must not reopen provisioning (R4, §15.1).
 * While the window is closed the device does not advertise, and it
   disconnects any central that connects anyway. A session that is running
   when the window's time is up is not cut short: the window closes when that
@@ -114,7 +120,7 @@ the configurator pairs first (§2.5).
   `"state":"busy"`; the device then disconnects it. The device never notifies
   anything for it, because a TX notification would also reach the
   configurator in session. A configurator that is refused this way reports
-  that the gateway is being set up by someone else.
+  that the compute is being set up by someone else.
 * Limits: handshake complete within **30 s**, idle timeout **120 s**, total session **10 min**.
 * Configurators SHOULD request ATT MTU 517.
 
@@ -143,10 +149,10 @@ payload length            <= min(ATT_MTU - 3 - 1, 511)
 
 | Rule | Value | Why |
 |---|---|---|
-| Pairing | **LE Secure Connections**, Just Works. Configurators **must** pair with LE Secure Connections and never fall back to LE Legacy Pairing. The gateway runs BlueZ `SecureConnections = on`, not `only`: Secure Connections Only mode (security mode 1 level 4) admits only *authenticated* pairing, which a headless gateway cannot offer without a static or label-derived secret, and Linux disconnects every Just Works link in that mode (Stage 3 hardware test). So the gateway cannot refuse a legacy pairing itself; §15 records what that costs | A recorded legacy pairing can be brute-forced offline. The configurator never offers it; this protocol protects everything regardless (§15) |
-| Association model | **Just Works**. Gateway IO capability `NoInputNoOutput`; the configurator registers its own BlueZ agent with `NoInputNoOutput`, so no pairing dialog appears | The gateway has no display or keypad |
+| Pairing | **LE Secure Connections**, Just Works. Configurators **must** pair with LE Secure Connections and never fall back to LE Legacy Pairing. The compute runs BlueZ `SecureConnections = on`, not `only`: Secure Connections Only mode (security mode 1 level 4) admits only *authenticated* pairing, which a headless compute cannot offer without a static or label-derived secret, and Linux disconnects every Just Works link in that mode (Stage 3 hardware test). So the compute cannot refuse a legacy pairing itself; §15 records what that costs | A recorded legacy pairing can be brute-forced offline. The configurator never offers it; this protocol protects everything regardless (§15) |
+| Association model | **Just Works**. Compute IO capability `NoInputNoOutput`; the configurator registers its own BlueZ agent with `NoInputNoOutput`, so no pairing dialog appears | The compute has no display or keypad |
 | Encryption key size | **16 bytes**; a shorter negotiated key is refused | Prevents key-size downgrade |
-| Bonding | **No bond is kept.** A configurator's BlueZ asks to bond by default, and Linux refuses such a pairing outright when the peripheral is not bondable, so the gateway is bondable while unprovisioned. It accepts pairing only from the configurator of the current session, and deletes that device and its keys when it disconnects; at startup it also deletes any bond left by a crash. The configurator removes the gateway after the session. Every session pairs afresh, and re-pairing is never silently accepted (BlueZ `JustWorksRepairing = never`) | Nothing reusable is left behind on either side |
+| Bonding | **No bond is kept.** A configurator's BlueZ asks to bond by default, and Linux refuses such a pairing outright when the peripheral is not bondable, so the compute is bondable while unprovisioned. It accepts pairing only from the configurator of the current session, and deletes that device and its keys when it disconnects; at startup it also deletes any bond left by a crash. The configurator removes the compute after the session. Every session pairs afresh, and re-pairing is never silently accepted (BlueZ `JustWorksRepairing = never`) | Nothing reusable is left behind on either side |
 | Configurator address | Configurators SHOULD use resolvable private addresses (BlueZ `Privacy`) | A technician's laptop cannot be tracked between sites by a fixed address |
 
 **Forbidden:** Passkey Entry with a static or label-derived passkey. A recorded
@@ -162,7 +168,7 @@ passive listeners (AES-CCM with an ECDH-derived key).
 middle. Device authenticity, setup-code proof and end-to-end encryption are §4
 and §5, and they do not depend on the link layer.
 
-How the gateway enforces each rule on BlueZ is documented in `GATEWAY.md`. The
+How the compute enforces each rule on BlueZ is documented in `COMPUTE.md`. The
 simulated link used in tests models chunking and MTU only, not link encryption.
 
 ---
@@ -182,7 +188,7 @@ The key exchange is **SPAKE2+** (RFC 9383), ciphersuite
 **P256-SHA256-HKDF-HMAC-SHA256**: the configurator is the *Prover* (it knows
 the code), the device is the *Verifier* (it stores only the registration
 record). The device's certificate and signature are added on top, so the
-configurator also knows it is talking to a genuine Teton gateway.
+configurator also knows it is talking to a genuine Teton compute.
 
 ```
 M1  C→D  {"t":"hello","v":1,"share":b64(shareP, 65 bytes)}
@@ -219,9 +225,9 @@ device stores (w0, L = w1·P); the configurator recomputes (w0, w1) from the lab
 
 scrypt is RFC 7914. These parameters need 128 MiB of memory and take about
 0.3 s on a laptop. Only the factory (once per device) and the configurator
-(once per session) run it; the gateway stores (w0, L) and never does. So the
+(once per session) run it; the compute stores (w0, L) and never does. So the
 cost falls on the hardware that can afford it, and it is what someone who
-copies a gateway's record has to pay per guess (§14). RFC 9383 anticipates
+copies a compute's record has to pay per guess (§14). RFC 9383 anticipates
 this: it notes that the protocol can be combined with a salted password
 hashing function to increase the cost of recovering the password from stolen
 verifier data. scrypt is such a function, and memory-hard on top.
@@ -384,7 +390,7 @@ D→C  {"t":"result","body":b64(result JSON),"sig":b64(DER ECDSA)}
 | Field | Rule |
 |---|---|
 | `ssid` | 1–32 bytes UTF-8 |
-| `security` | `wpa2` → NM `wpa-psk`; `wpa3` → NM `sae`; `wpa2/wpa3` → `sae` if the adapter supports SAE, else `wpa-psk`; `open` → no security. `enterprise`/`wep` → result `unsupported_security`. |
+| `security` | `wpa2` → NM `wpa-psk`; `wpa3` → NM `sae`; `wpa2/wpa3` → `sae` if the adapter supports SAE, else `wpa-psk`; `open` → no security. `enterprise`/`wep` → result `unsupported_security` (802.1X EAP-TLS is designed, §17). |
 | `psk` | `wpa2`: 8–63 chars or exactly 64 hex digits. `wpa3`: 1–128 chars. `open`: must be empty. |
 | `hidden` | optional, default `false`; when true the device probes for the SSID. |
 | `country` | optional ISO 3166-1 alpha-2 regulatory domain, applied before connecting. |
@@ -495,22 +501,34 @@ session without reporting the error.
 | `provisioned` | **off** | connected / auto-reconnecting |
 | `offline` | **off** | lost for longer than the retry window (default 24 h); stays offline |
 
-`keymaker-gateway reset` → `unprovisioned`: deletes the Wi-Fi profile and the
+`keymaker-compute reset` → `unprovisioned`: deletes the Wi-Fi profile and the
 provisioning state, keeps the device identity (key, certificate, SPAKE2+ record),
 and opens the setup window.
 
 ---
 
-## 10. Label QR
+## 10. Device label and setup card
+
+Two printed items per compute (R16, owner's decision 2026-11-30):
 
 ```
-TETON:1;ID=3F9A2C;CODE=1234567890;
+device label (stays on the compute):   TETON:1;ID=3F9A2C;              and "Teton-3F9A2C"
+setup card (removable, taken away):    TETON:1;ID=3F9A2C;CODE=1234567890;  and "12345-67890"
 ```
-For people, the code is printed as two groups of five, `12345-67890`, and it
-is accepted with or without the dash or a space. The configurator accepts the
-whole string in its input field (typed, pasted, or entered by a USB 2D barcode
-scanner, which behaves like a keyboard), or the ID and code typed separately. The code exists only on the label and in the
-technician's hands; the device holds the SPAKE2+ record derived from it.
+
+* The **device label** carries only the ID, so anyone in the room can read it
+  without learning anything that provisions the compute.
+* The **setup card** (or the packaging) carries the code. It travels with the
+  compute to the site; the installer scans it and takes it away. Keymaker
+  keeps no copy of the code anywhere (R11: the factory prints it once and
+  deletes it), so a lost card means re-personalising the compute.
+* For people, the code is printed as two groups of five, `12345-67890`, and it
+  is accepted with or without the dash or a space. The configurator accepts the
+  whole card string in its input field (typed, pasted, or entered by a USB 2D
+  barcode scanner, which behaves like a keyboard), or the ID and code typed
+  separately. Given the device label's ID-only string, it answers that the
+  setup card is needed.
+* The device holds only the SPAKE2+ record derived from the code.
 
 ---
 
@@ -550,7 +568,7 @@ File extension: `.tetonprofile` (contains the envelope text).
 | Max message | 8192 bytes |
 | Record IV | 12 bytes, random from OpenSSL |
 | Record padding block | 256 bytes |
-| BLE link | LE Secure Connections (gateway `SecureConnections = on`), Just Works, 16-byte key, no bonding |
+| BLE link | LE Secure Connections (compute `SecureConnections = on`), Just Works, 16-byte key, no bonding |
 | Max records per direction per session | 1000 |
 | Min site-profile passphrase | 12 characters |
 | Attempts (answered M1s) before lock | 5 |
@@ -583,10 +601,12 @@ designed for FIPS 140-3 environments.
 ## 14. Security notes (demo scope)
 
 * The demo CA private key is in this repository on purpose; demo trust is public.
-  Even so, a fake gateway with a self-made certificate gets no Wi-Fi credentials:
+  Even so, a fake compute with a self-made certificate gets no Wi-Fi credentials:
   it cannot produce confirmV without the device's SPAKE2+ record.
 * Device keys and the SPAKE2+ record are software files under `/var/lib/keymaker/`
-  (mode 0600). Production would use a TPM or secure element.
+  (mode 0600). Production would use a TPM or secure element. What each stored
+  item gives an attacker with physical access, and how production protects it:
+  COMPUTE.md §7.1.
 * Someone who extracts a device's record (w0, L) can impersonate that device's
   half of SPAKE2+, and can try to recover its setup code by testing guesses
   against w0 offline. Each guess costs one scrypt run (128 MiB, §4.1), and
@@ -599,8 +619,10 @@ designed for FIPS 140-3 environments.
   This raises the cost a great deal but does not make the record harmless, so
   it stays a secret file (0600, `keymaker` user), and production would keep it
   in a TPM or secure element.
-* Residual risk: anyone holding a device label can point that device at a network
-  of their choice. Technician authorization is out of scope for v1.
+* Residual risk: anyone holding a setup card can point that device at a network
+  of their choice. The code is on the removable card, not on the installed
+  device (§10, R16); technician certificates as a second factor are designed
+  in §16, not built (R2).
 
 ---
 
@@ -609,19 +631,112 @@ designed for FIPS 140-3 environments.
 | Threat | BLE link layer (§2.5) | This protocol (§4–§7) | Result |
 |---|---|---|---|
 | Passive eavesdropping | Protected when the configurator uses LE Secure Connections, as it must | Protected independently: SPAKE2+ keys, AES-256-GCM records, forward secrecy | Covered twice. A recording reveals nothing about the code or the credentials, even if the code leaks later |
-| A central that pairs with LE Legacy Pairing | Not refused by the gateway (Secure Connections Only mode would also refuse Just Works, §2.5): such a link can be decrypted from a recording | Unaffected: the link only ever carries SPAKE2+ messages and AES-256-GCM records | Accepted: the link layer is defence in depth. Our configurator never uses legacy pairing; a legacy link loses only that extra layer, never the credentials |
+| A central that pairs with LE Legacy Pairing | Not refused by the compute (Secure Connections Only mode would also refuse Just Works, §2.5): such a link can be decrypted from a recording | Unaffected: the link only ever carries SPAKE2+ messages and AES-256-GCM records | Accepted: the link layer is defence in depth. Our configurator never uses legacy pairing; a legacy link loses only that extra layer, never the credentials |
 | Offline guessing of the setup code from a recording | — | Impossible: nothing on the air lets a guess be tested | Covered |
 | Online guessing of the setup code | — | One guess per connection; persistent lockout (§6); guesses only while the setup window is open (§2.1) | At most about 8 760 guesses a year at the lock cap even with the window held open by repeated power cycles, out of 10^10; in practice a few per window |
-| Unattended unprovisioned gateway | — | Not reachable outside its 15-minute setup window (§2.1); the window never opens over the radio | Exposure limited to the minutes after boot, `reset` or a local request |
-| Link lost after the gateway joined Wi-Fi | — | Commit only on `finish`; a pending connection is rolled back after the 5-minute fail-safe; `get_result` lets the configurator confirm it (§7.4, §7.6) | The gateway never stays on a network that no technician confirmed |
+| Unattended unprovisioned compute | — | Not reachable outside its 15-minute setup window (§2.1); the window never opens over the radio | Exposure limited to the minutes after boot, `reset` or a local request |
+| Link lost after the compute joined Wi-Fi | — | Commit only on `finish`; a pending connection is rolled back after the 5-minute fail-safe; `get_result` lets the configurator confirm it (§7.4, §7.6) | The compute never stays on a network that no technician confirmed |
 | Man in the middle | Not protected (Just Works) | Protected: certificate, signature over TH2, SPAKE2+ confirmations, transcript-bound keys, authenticated counters | Covered. A MITM can relay and cut the connection, nothing else |
-| Fake gateway | — | Fails the certificate check, or cannot produce confirmV | Never receives credentials |
+| Fake compute | — | Fails the certificate check, or cannot produce confirmV | Never receives credentials |
 | Stolen SPAKE2+ record (offline guessing) | — | One scrypt run (128 MiB) per guess, per-device salt, 10^10 codes (§4.1, §14) | Slowed, not prevented: roughly a GPU-month per device. The record stays a protected secret |
 | Replay, reorder, reflection, injection of records | — | Counters, direction tags and TH in the AAD; GCM tags | Rejected; session ends |
 | Injected plaintext error after authentication (a fake `locked_out`, say) | Protected against passive attackers only | Configurator refuses plaintext errors after `auth_ok` (§8) | Session ends; nothing misleading reaches the technician |
 | Message length analysis | Not protected | Record padding (§5) | Credential lengths hidden within 256-byte blocks |
-| Tracking | Configurator uses private addresses (§2.5) | — | Gateways only advertise while unprovisioned and their ID is public anyway |
+| Tracking | Configurator uses private addresses (§2.5) | — | Computes only advertise while unprovisioned and their ID is public anyway |
 | Denial of service | Not protected (jamming, disconnects) | Lockout can be triggered by anyone in range; an attacker can also occupy the setup window | Accepted: at most a 1-hour delay per lock, the technician sees `locked_out` with `retry_after`; a closed window is reopened by power-cycling or the local request |
-| Metadata | Advertising is public | — | Visible: that a session happened, when, and the gateway's ID |
+| Metadata | Advertising is public | — | Visible: that a session happened, when, and the compute's ID |
 | Stolen site-profile file (§11) | — | PBKDF2 with 600 000 iterations per passphrase guess, passphrases of at least 12 characters, AES-256-GCM | Slowed, not prevented: a weak passphrase can be guessed offline. The passphrase travels separately from the file |
-| Forged or edited receipt | — | The result body is signed by the device key over the session's TH (§7.3); `verify-receipts` checks it with only the CA certificate | A changed body, signature, TH or certificate is detected. The configurator's `received_at` is not signed: editing it can only change the time at which the certificate's validity is checked |
+| Forged or edited receipt | — | The result body is signed by the device key over the session's TH (§7.3); `verify-receipts` checks it with only the CA certificate | A changed body, signature, TH or certificate is detected; a copied receipt is a duplicate of the same signed result and counted once. The configurator's `received_at` is not signed (the compute has no trusted clock and the configurator no key): editing it can only change the time at which the certificate's validity is checked |
+| Photographed label (R16) | — | The label on the compute carries only the ID; the code is on a removable setup card (§10) | Covered: a photo of an installed compute provisions nothing. Whoever holds the card can provision (R2; technician certificates designed, §16) |
+| Physical access to the compute's storage | — | — | **Open in the demo**: the SD card holds the device key (unless it is in a TPM or token, `device.key.uri`), the SPAKE2+ record and, on WPA-Personal sites, the Wi-Fi password (COMPUTE.md §7.1). `keymaker-compute-audit` reports what is exposed (§7.2); production: TPM key, encrypted storage, signed boot |
+| Shared site Wi-Fi password (R17) | — | Delivered to one compute at a time, encrypted | **Contained, not removed**: every compute on a WPA-Personal network holds the same password, so one compute's password opens that network; it must be an isolated SSID or VLAN (COMPUTE.md §5.6). 802.1X EAP-TLS with per-compute certificates is designed (§17) |
+
+### 15.1 Security model and risk register
+
+`docs/SECURITY_MODEL.md` is the full security model: assets, assumptions,
+adversaries, goals with the tests that prove them, invariants, secret life
+cycles, and the residual risk register (section 11). The table above
+summarises its section 6. The risks for computes in care rooms (owner's threat
+model, 2026-11-30) are registered there, with what was done on 2026-11-30:
+R16 the setup code moved to a removable card (§10, built), R17 site network
+requirements (COMPUTE.md §5.6) with 802.1X EAP-TLS designed (§17), R18 keys
+generated on the compute (built), R11 codes never kept
+(decided), R2 and R4 technician certificates and reset (designed, §16), R19
+exposed local interfaces (an audit tool built; the platform measures are
+production work).
+
+---
+
+## 16. Technician certificates (designed, not built: R2, R4)
+
+Owner's decision 2026-11-30: specified here, not implemented in v1. In v1 the
+setup code is the only authorisation (R2). This design adds a second factor
+and lets an offline compute be reopened without a button or console (R4).
+
+* **Credentials.** Each technician holds a P-256 key (on the laptop, ideally in
+  a token) and a short-lived certificate (days) from an operator **technician
+  CA**, separate from the device CA, with `extendedKeyUsage` for a Keymaker
+  technician OID and the technician's ID in the subject. Computes pin the
+  technician CA at personalisation.
+* **Proof in the session.** After `auth_ok` the configurator sends, inside a
+  record, `{"t":"technician","cert":b64(DER),"sig":b64(ECDSA over
+  SHA-256("TETON-PROV-v1|technician|" || TH))}`. The signature binds the
+  certificate to this session's transcript, so it cannot be replayed. The
+  compute refuses `set_wifi` until it has verified the chain, the validity
+  window and the signature, and answers a missing or invalid certificate with
+  the in-record error `technician_required`.
+* **Receipts.** The signed result body gains `technician` (certificate serial
+  and ID), so a receipt shows who provisioned the compute.
+* **Clock.** The compute has no trusted clock (AS7): it accepts a certificate
+  whose `notBefore` is not later than its last known good time plus the
+  certificate's lifetime, and records the newest `notBefore` it has seen, so
+  time only moves forward. Short lifetimes stand in for revocation; a
+  revocation list can travel in the same message.
+* **Reset (R4).** A provisioned or offline compute keeps Bluetooth off. It
+  reopens the setup window only on an authenticated request: through the
+  operator's fleet management over the site network, or when its Wi-Fi has
+  been down longer than the retry window, in which case it advertises and
+  accepts **only** sessions that present a technician certificate, keeping
+  its current network until a new one is confirmed (§7.4). Never a button or
+  a power-cycle pattern.
+* **Wire impact.** One new message, one new error, one new field in the
+  result body; the handshake and records are unchanged. A version bump to
+  `TETON-PROV-v2` if done after v1.0.0.
+
+---
+
+## 17. 802.1X EAP-TLS (designed, not built: R17)
+
+Owner's decision 2026-11-30: specified here, not implemented in v1. In v1
+every compute on a site's WPA-Personal network holds the same password (R17);
+the deployment requirements in `docs/COMPUTE.md` §5.6 contain what it opens.
+This design removes the shared secret.
+
+* **Idea.** The compute authenticates to the site's RADIUS server with its
+  **own identity**: the device certificate and key the configurator verifies in
+  the handshake (§4.4). The factory already issues the certificate with
+  `extendedKeyUsage = clientAuth`. The RADIUS server trusts the Teton CA and
+  allows the device IDs it expects, so no Wi-Fi secret is shared and none
+  crosses the air; a compromised compute yields only its own identity, which
+  the site can block.
+* **Message.** `set_wifi` with `"security":"enterprise"`, an empty `psk`, and
+  `"eap":{"method":"tls","ca_cert":PEM,"domain":"radius.example.org","identity":"Teton-3F9A2C"}`:
+  `ca_cert` is the CA that signed the RADIUS server's certificate (PEM, at most
+  4096 bytes, certificates only); `domain` is the server's name, checked
+  against its certificate (NetworkManager `domain-suffix-match`); `identity` is
+  optional and defaults to the device name. Nothing in it is secret.
+* **Compute.** NetworkManager `wpa-eap` with EAP `tls`; client certificate and
+  key by path from `/var/lib/keymaker/identity/` (or a `pkcs11:` URI for a key
+  in a token, R5); the CA handed over as a blob. A compute whose key
+  NetworkManager cannot use answers `unsupported_security`.
+* **Result.** A new failure reason `certificate_rejected`: the RADIUS server
+  refused the compute's certificate, or the compute did not trust the server.
+  It is final for the technician (no password to correct).
+* **Configurator.** `--eap-ca FILE`, `--eap-domain NAME`, `--eap-identity NAME`
+  (and two GUI fields); no password prompt for such a network.
+* **Wire impact.** An optional object in `set_wifi` and one result reason;
+  personal-network messages unchanged. A version bump to `TETON-PROV-v2` if
+  done after v1.0.0.
+* **Testing it needs.** A FreeRADIUS server (EAP-TLS, trusting the Teton CA)
+  behind hostapd or an enterprise access point.
+

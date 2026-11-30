@@ -18,3 +18,9 @@ __pycache__/
 
 # Air captures written by the end-to-end tests (evidence lives in build/<preset>/tests/)
 air-capture-*.txt
+
+# makepkg output (packaging/arch)
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.pkg.tar.zst
+packaging/arch/*.spdx.json

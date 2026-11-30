@@ -59,7 +59,6 @@ std::optional<Security> security_from_string(std::string_view s) noexcept {
 bool is_supported(Security s) noexcept {
     return s == Security::Wpa2 || s == Security::Wpa3 || s == Security::Wpa2Wpa3 || s == Security::Open;
 }
-
 std::string_view to_string(FailureReason r) noexcept {
     for (const auto& [k, v] : kReasons) {
         if (k == r) {

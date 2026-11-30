@@ -1,0 +1,5 @@
+# Reached when the compute is provisioned (ARCHITECTURE §3.2). A service that
+# should only run once the compute is online declares, in its [Install]
+# section:  WantedBy=keymaker-provisioned.target
+[Unit]
+Description=Compute provisioned by Keymaker (Wi-Fi configured)

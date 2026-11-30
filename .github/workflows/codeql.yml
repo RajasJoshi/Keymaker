@@ -1,0 +1,64 @@
+# CodeQL: GitHub's semantic code analysis, with the security-extended query
+# suite, on the C/C++ code (core, link, compute, cli), the Python code (the GUI,
+# the reference implementation, test and packaging scripts) and these GitHub
+# workflows. Findings appear under Security → Code scanning, and on pull
+# requests. Runs on the same pushes and pull requests as ci.yml, and weekly so
+# new queries also see unchanged code.
+name: codeql
+
+on:
+  push:
+    branches: [main, dev, 'stage*']
+  pull_request:
+  schedule:
+    - cron: '27 4 * * 1' # Mondays 04:27 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CXX: clang++-19
+  CC: clang-19
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read          # read the workflow run (needed in private repositories)
+      security-events: write # upload the results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: c-cpp,   build-mode: manual }
+          - { language: python,  build-mode: none }
+          - { language: actions, build-mode: none }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain and libraries (C/C++ only)
+        if: matrix.language == 'c-cpp'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19 cmake ninja-build libssl-dev \
+            nlohmann-json3-dev pkgconf libglib2.0-dev libnm-dev libsystemd-dev
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+      - name: Build C/C++ (everything that ships; tests and fuzzers are not compiled)
+        if: matrix.build-mode == 'manual'
+        run: |
+          cmake --preset release -DBUILD_TESTING=OFF
+          cmake --build --preset release
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

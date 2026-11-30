@@ -55,6 +55,7 @@ SEEDS = {
     },
     "fuzz_text": {
         "label": V["label_qr"].encode(),
+        "device_label": b"TETON:1;ID=3F9A2C;",  # PROTOCOL §10: ID only (R16)
         "code_dash": b"48213-90756",
         "b64": V["m1_b64"].encode(),
         "padded_set_wifi": b("set_wifi_padded_b64"),

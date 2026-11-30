@@ -140,7 +140,7 @@ def main() -> int:
     device_id = inp["device_id"]
     code = parse_setup_code(inp["setup_code"])
 
-    # --- registration (factory): the gateway stores only (w0, L), never the code
+    # --- registration (factory): the compute stores only (w0, L), never the code
     sp2.self_test()
     id_v = spake_id_verifier(device_id)
     salt_w = spake_salt(device_id)
@@ -172,7 +172,7 @@ def main() -> int:
     # A wrong code changes w0/w1, so the confirmation values no longer match.
     w0_bad, w1_bad = spake_w("0" * SETUP_CODE_DIGITS, device_id)
     X_bad = sp2.share_p(x, w0_bad)
-    Zb, Vb = sp2.verifier_zv(y, w0, L, X_bad)  # what the real gateway computes
+    Zb, Vb = sp2.verifier_zv(y, w0, L, X_bad)  # what the real compute calculates
     ks_bad_v = sp2.key_schedule(sp2.transcript(SPAKE_CONTEXT, SPAKE_ID_PROVER, id_v, X_bad, Y, Zb, Vb, w0), X_bad, Y)
     Zbp, Vbp = sp2.prover_zv(x, w0_bad, w1_bad, Y)  # what the wrong-code configurator computes
     ks_bad_p = sp2.key_schedule(sp2.transcript(SPAKE_CONTEXT, SPAKE_ID_PROVER, id_v, X_bad, Y, Zbp, Vbp, w0_bad),

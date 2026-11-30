@@ -1,12 +1,12 @@
 // Factory personalization (PROVISIONING §1.1): a fresh identity must load on
-// the gateway, pass the configurator's certificate check, and complete a real
+// the compute, pass the configurator's certificate check, and complete a real
 // SPAKE2+ handshake with the code on its own label.
 
 #include "helpers.hpp"
+#include "keymaker/compute/files.hpp"
 #include "keymaker/configurator.hpp"
 #include "keymaker/device.hpp"
 #include "keymaker/factory.hpp"
-#include "keymaker/gateway/files.hpp"
 
 #include <filesystem>
 #include <gtest/gtest.h>
@@ -24,22 +24,6 @@ factory::CaSigner demo_ca() {
                                        read_file("demo/pki/teton-demo-root-ca.key"))
         .value();
 }
-
-struct TempDir {
-    fs::path path;
-    TempDir() {
-        std::string tmpl = (fs::temp_directory_path() / "keymaker-factory-XXXXXX").string();
-        path = ::mkdtemp(tmpl.data());
-    }
-    TempDir(const TempDir&) = delete;
-    TempDir& operator=(const TempDir&) = delete;
-    TempDir(TempDir&&) = delete;
-    TempDir& operator=(TempDir&&) = delete;
-    ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
-    }
-};
 
 /// Run the handshake between a configurator holding `label` and a device with `id`.
 Result<configurator::ConfigEvent> handshake(const std::shared_ptr<const device::DeviceIdentity>& id,
@@ -102,15 +86,15 @@ TEST(Factory, PersonalizedIdentityLoadsVerifiesAndCompletesTheHandshake) {
     EXPECT_EQ(ident.device_id, "7C21E0");
     EXPECT_FALSE(contains(ident.verifier_json, ident.setup_code.digits())) << "the record never holds the code";
 
-    // Written as the factory tool writes it, then loaded as the gateway loads it.
+    // Written as the factory tool writes it, then loaded as the compute loads it.
     TempDir d;
     const fs::path dir = d.path / "identity";
     fs::create_directory(dir);
-    ASSERT_TRUE(gateway::atomic_write(dir / "device-id", as_bytes("7C21E0\n"), 0600).has_value());
-    ASSERT_TRUE(gateway::atomic_write(dir / "device.crt", as_bytes(ident.cert_pem), 0600).has_value());
-    ASSERT_TRUE(gateway::atomic_write(dir / "device.key", ident.key_pem, 0600).has_value());
-    ASSERT_TRUE(gateway::atomic_write(dir / "verifier.json", ident.verifier_json, 0600).has_value());
-    auto loaded = gateway::load_identity(dir);
+    ASSERT_TRUE(compute::atomic_write(dir / "device-id", as_bytes("7C21E0\n"), 0600).has_value());
+    ASSERT_TRUE(compute::atomic_write(dir / "device.crt", as_bytes(ident.cert_pem), 0600).has_value());
+    ASSERT_TRUE(compute::atomic_write(dir / "device.key", ident.key_pem, 0600).has_value());
+    ASSERT_TRUE(compute::atomic_write(dir / "verifier.json", ident.verifier_json, 0600).has_value());
+    auto loaded = compute::load_identity(dir);
     ASSERT_TRUE(loaded.has_value()) << loaded.error().message();
 
     // The configurator accepts the certificate for this ID only.
@@ -120,7 +104,7 @@ TEST(Factory, PersonalizedIdentityLoadsVerifiesAndCompletesTheHandshake) {
               ErrorKind::WrongDevice);
 
     // The label's code authenticates; any other code does not.
-    const Label label = Label::parse(ident.label_qr().view()).value();
+    const Label label = Label::parse(ident.setup_card().view()).value();
     EXPECT_EQ(label.device_id, "7C21E0");
     auto ok = handshake(id, label);
     ASSERT_TRUE(ok.has_value()) << ok.error().message();
@@ -154,4 +138,42 @@ TEST(Factory, RefusesBadInput) {
     EXPECT_FALSE(factory::CaSigner::from_pem(read_file("tests/vectors/vector-device.crt"),
                                              read_file("tests/vectors/vector-device.key"))
                      .has_value());
+}
+
+TEST(Factory, ACertificateRequestIsSignedWithoutThePrivateKeyLeavingTheCompute) {
+    // R18: keymaker-compute enroll makes the key on the compute; the station
+    // signs only the request and never sees a private key.
+    const auto ca = demo_ca();
+    TempDir d;
+    const fs::path dir = d.path / "identity";
+    const std::string csr = compute::enroll(dir, "7C21E1", std::nullopt).value();
+    EXPECT_TRUE(fs::exists(dir / "device.key"));
+    EXPECT_EQ(csr.find("PRIVATE"), std::string::npos);
+
+    auto ident = factory::personalize_request(ca, csr, kNow).value();
+    EXPECT_EQ(ident.device_id, "7C21E1");
+    EXPECT_TRUE(ident.key_pem.empty()) << "the station never holds the compute's key";
+    EXPECT_EQ(ident.device_label(), "TETON:1;ID=7C21E1;") << "R16: no code on the device label";
+    ASSERT_TRUE(compute::atomic_write(dir / "device.crt", as_bytes(ident.cert_pem), 0600).has_value());
+    ASSERT_TRUE(compute::atomic_write(dir / "verifier.json", ident.verifier_json, 0600).has_value());
+    auto loaded = compute::load_identity(dir);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message();
+    auto ok = handshake(*loaded, Label::parse(ident.setup_card().view()).value());
+    ASSERT_TRUE(ok.has_value()) << ok.error().message();
+    EXPECT_TRUE(std::holds_alternative<configurator::Authenticated>(*ok));
+
+    EXPECT_FALSE(compute::enroll(dir, "7C21E1", std::nullopt).has_value()) << "an identity is never replaced";
+}
+
+TEST(Factory, BadCertificateRequestsAreRefused) {
+    const auto ca = demo_ca();
+    EXPECT_FALSE(factory::personalize_request(ca, "not a request", kNow).has_value());
+    auto key = crypto::EcKey::generate().value();
+    EXPECT_FALSE(factory::certificate_request(key, "3f9a2c").has_value()) << "IDs are uppercase hex";
+    std::string csr = factory::certificate_request(key, "7C21E2").value();
+    // Flip one character inside the base64 body: the self-signature (proof of
+    // possession) or the encoding breaks, and the request is refused.
+    const std::size_t mid = csr.find('\n', csr.size() / 2) - 5;
+    csr.at(mid) = csr.at(mid) == 'A' ? 'B' : 'A';
+    EXPECT_FALSE(factory::personalize_request(ca, csr, kNow).has_value());
 }

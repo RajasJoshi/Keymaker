@@ -7,6 +7,7 @@
 #include "keymaker/device.hpp"
 #include "keymaker/spake2plus.hpp"
 
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -14,8 +15,26 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <unistd.h>
 
 namespace keymaker::test {
+
+/// A fresh private directory (mkdtemp), removed with everything in it afterwards.
+struct TempDir {
+    std::filesystem::path path;
+    TempDir() {
+        std::string tmpl = (std::filesystem::temp_directory_path() / "keymaker-test-XXXXXX").string();
+        path = ::mkdtemp(tmpl.data());
+    }
+    TempDir(const TempDir&) = delete;
+    TempDir& operator=(const TempDir&) = delete;
+    TempDir(TempDir&&) = delete;
+    TempDir& operator=(TempDir&&) = delete;
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
 
 /// Inside the vector device certificate's validity (2026-11-26 .. 2036-11-23).
 inline constexpr std::uint64_t kNow = 1'800'000'000;
@@ -88,6 +107,26 @@ inline const spake2plus::VerifierRecord& record_for(const std::string& id) {
 inline std::shared_ptr<const device::DeviceIdentity> identity(const std::string& id, const std::string& cert,
                                                               const std::string& key) {
     return device::DeviceIdentity::from_pem(id, read_file(cert), read_file(key), record_for(id)).value();
+}
+
+/// An attacker's device: a copied certificate with a key that does not belong
+/// to it. Built field by field, because DeviceIdentity::from_pem (rightly)
+/// refuses the mismatch; the attacker's own software would not check.
+inline std::shared_ptr<const device::DeviceIdentity> forged_identity(const std::string& id, const std::string& cert,
+                                                                     const std::string& key) {
+    std::string pem = read_file(cert);
+    std::string body;
+    std::istringstream lines(pem);
+    for (std::string line; std::getline(lines, line);) {
+        if (!line.starts_with("-----")) {
+            body += line;
+        }
+    }
+    return std::make_shared<const device::DeviceIdentity>(
+        device::DeviceIdentity{.device_id = id,
+                               .cert_der = base64::decode(body).value(),
+                               .signing_key = crypto::EcKey::from_pkcs8_pem(read_file(key)).value(),
+                               .verifier = record_for(id)});
 }
 
 inline std::shared_ptr<const device::DeviceIdentity> genuine() {

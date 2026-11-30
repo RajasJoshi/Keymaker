@@ -5,10 +5,11 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <cstdio>
+#include <cstdio> // renameat2, RENAME_NOREPLACE (glibc >= 2.28)
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <unistd.h>
 
@@ -37,33 +38,96 @@ Result<Bytes> b64_field(const nlohmann::json& j, const char* key) {
     return bytes;
 }
 
+fs::path dir_of(const fs::path& p) {
+    return p.has_parent_path() ? p.parent_path() : fs::path(".");
+}
+
+/// Write `data` to a new hidden temporary file next to `final_path` (O_EXCL,
+/// O_NOFOLLOW), fsync and close it. The ".tmp" extension keeps it out of
+/// receipt audits; it is removed again on every failure.
+Result<fs::path> write_temp(const fs::path& final_path, ByteView data, unsigned mode) {
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        fs::path tmp = dir_of(final_path) / ("." + final_path.filename().string() + "." + std::to_string(::getpid()) +
+                                             "-" + std::to_string(attempt) + ".tmp");
+        // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open() takes the mode as a vararg
+        const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode);
+        if (fd < 0 && errno == EEXIST) {
+            continue; // a stale temporary file from a crashed run
+        }
+        if (fd < 0) {
+            return fail(ErrorKind::Io, "cannot write " + final_path.string() + ": " + errno_text());
+        }
+        bool ok = true;
+        ByteView rest(data);
+        while (ok && !rest.empty()) {
+            const ssize_t n = ::write(fd, rest.data(), rest.size());
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                ok = false;
+            } else {
+                rest = rest.subspan(static_cast<std::size_t>(n));
+            }
+        }
+        ok = ok && ::fsync(fd) == 0;
+        ok = ::close(fd) == 0 && ok; // closed on every path
+        if (!ok) {
+            (void)::unlink(tmp.c_str());
+            return fail(ErrorKind::Io, "cannot write " + final_path.string());
+        }
+        return tmp;
+    }
+    return fail(ErrorKind::Io, "cannot create a temporary file for " + final_path.string());
+}
+
+/// Give a finished temporary file its final name, never replacing an existing
+/// file: renameat2(RENAME_NOREPLACE), or link() + unlink() on file systems
+/// without it. Returns 0, or the errno (EEXIST when the name is taken).
+int publish(const fs::path& tmp, const fs::path& final_path) {
+    if (::renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, final_path.c_str(), RENAME_NOREPLACE) == 0) {
+        return 0;
+    }
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) {
+        return errno;
+    }
+    if (::link(tmp.c_str(), final_path.c_str()) != 0) {
+        return errno;
+    }
+    (void)::unlink(tmp.c_str());
+    return 0;
+}
+
+/// fsync the directory, so a new name survives a power cut right after we
+/// reported the file saved.
+Status sync_dir(const fs::path& dir) {
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC); // NOLINT(cppcoreguidelines-pro-type-vararg)
+    if (fd < 0) {
+        return fail(ErrorKind::Io, "cannot sync " + dir.string() + ": " + errno_text());
+    }
+    // EINVAL: file systems that cannot sync a directory (they have nothing to sync).
+    const bool ok = ::fsync(fd) == 0 || errno == EINVAL;
+    (void)::close(fd);
+    return ok ? Status{} : fail(ErrorKind::Io, "cannot sync " + dir.string());
+}
+
 } // namespace
 
 // ----------------------------------------------------------------- files
 
 Status write_new_file(const fs::path& path, ByteView data, unsigned mode) {
-    // O_EXCL: never overwrite; O_NOFOLLOW: never write through a planted symlink.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): open() takes the mode as a vararg
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, mode);
-    if (fd < 0) {
-        return fail(ErrorKind::Io, "cannot write " + path.string() + ": " + errno_text());
+    // Written completely to a temporary file first, so a reader (an audit
+    // running meanwhile) never sees a half-written file under the final name.
+    auto tmp = write_temp(path, data, mode);
+    if (!tmp) {
+        return fail(tmp.error());
     }
-    ByteView rest(data);
-    while (!rest.empty()) {
-        const ssize_t n = ::write(fd, rest.data(), rest.size());
-        if (n < 0 && errno == EINTR) {
-            continue;
-        }
-        if (n <= 0) {
-            (void)::close(fd);
-            return fail(ErrorKind::Io, "cannot write " + path.string());
-        }
-        rest = rest.subspan(static_cast<std::size_t>(n));
+    if (const int e = publish(*tmp, path); e != 0) {
+        (void)::unlink(tmp->c_str());
+        return fail(ErrorKind::Io, "cannot write " + path.string() + ": " +
+                                       std::strerror(e)); // NOLINT(concurrency-mt-unsafe): single-threaded
     }
-    if (::fsync(fd) != 0 || ::close(fd) != 0) {
-        return fail(ErrorKind::Io, "cannot write " + path.string());
-    }
-    return {};
+    return sync_dir(dir_of(path));
 }
 
 Result<Bytes> read_small_file(const fs::path& path, std::size_t max_bytes) {
@@ -117,11 +181,28 @@ Result<fs::path> save_receipt(const fs::path& dir, const configurator::SignedRes
     if (ec) {
         return fail(ErrorKind::Io, "cannot create " + dir.string() + ": " + ec.message());
     }
-    fs::path path = dir / (r.body.device_id + "-" + std::to_string(received_unix) + ".json");
-    if (auto w = write_new_file(path, receipt_json(r, received_unix), 0644); !w) {
-        return fail(w.error());
+    auto tmp = write_temp(dir / (r.body.device_id + ".json"), receipt_json(r, received_unix), 0644);
+    if (!tmp) {
+        return fail(tmp.error());
     }
-    return path;
+    // <ID>-<time>.json, or <ID>-<time>-2.json ... when that second already has one.
+    const std::string stem = r.body.device_id + "-" + std::to_string(received_unix);
+    for (int n = 1; n <= 100; ++n) {
+        fs::path path = dir / (stem + (n == 1 ? std::string() : "-" + std::to_string(n)) + ".json");
+        const int e = publish(*tmp, path);
+        if (e == EEXIST) {
+            continue;
+        }
+        if (e != 0) {
+            break;
+        }
+        if (auto synced = sync_dir(dir); !synced) {
+            return fail(synced.error());
+        }
+        return path;
+    }
+    (void)::unlink(tmp->c_str());
+    return fail(ErrorKind::Io, "cannot write a receipt for " + r.body.device_id + " in " + dir.string());
 }
 
 // ----------------------------------------------------------------- reading and verifying
@@ -185,6 +266,8 @@ ReceiptCheck check_receipt(const cert::TrustAnchor& anchor, std::string file, By
     if (auto dev = cert::verify_device_cert(anchor, r->cert_der, r->device_id, r->device_id, r->received_at)) {
         c.cert_serial = dev->serial_hex;
     }
+    // A signed result is unique per session: the signature binds its transcript hash.
+    c.result_id = r->device_id + ":" + base64::encode(r->transcript_hash);
     const bool ok = body->ok;
     c.body = std::move(*body);
     if (!ok) {
@@ -220,6 +303,18 @@ Result<std::vector<ReceiptCheck>> check_receipts(const cert::TrustAnchor& anchor
         }
         out.push_back(check_receipt(anchor, p.filename().string(), *data));
     }
+    // A copy of a receipt (any name, even with an edited received_at) is the
+    // same signed result: count it once, the first file in name order.
+    std::map<std::string, std::string> first_file;
+    for (ReceiptCheck& c : out) {
+        if (!c.verified) {
+            continue;
+        }
+        if (auto [it, fresh] = first_file.try_emplace(c.result_id, c.file); !fresh) {
+            c.verified = false;
+            c.problem = "duplicate of " + it->second;
+        }
+    }
     return out;
 }
 
@@ -236,13 +331,39 @@ std::string iso8601_utc(std::uint64_t unix_s) {
     return {buf.data(), n};
 }
 
+std::string terminal_safe(std::string_view text) {
+    static constexpr std::string_view kHex = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto b = static_cast<unsigned char>(text[i]);
+        const bool c0 = b < 0x20 || b == 0x7F;
+        // U+0080..U+009F in UTF-8 (C2 80..C2 9F): C1 controls, e.g. CSI, which terminals obey.
+        const bool c1 = b == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) >= 0x80 &&
+                        static_cast<unsigned char>(text[i + 1]) <= 0x9F;
+        if (!c0 && !c1) {
+            out.push_back(text[i]);
+            continue;
+        }
+        const unsigned v = c1 ? static_cast<unsigned char>(text[++i]) : b;
+        out += c1 ? "\\u00" : "\\x";
+        out.push_back(kHex.at(v >> 4U));
+        out.push_back(kHex.at(v & 0xFU));
+    }
+    return out;
+}
+
 std::string csv_field(std::string_view value) {
+    // Control characters are written as \xNN first: a handover sheet never
+    // needs them, and they could drive a terminal when the CSV goes to stdout.
+    const std::string safe = terminal_safe(value);
     std::string v;
-    // OWASP CSV injection: a spreadsheet evaluates cells that start with these.
-    if (!value.empty() && std::string_view("=+-@\t\r").contains(value.front())) {
+    // OWASP CSV injection: a spreadsheet evaluates cells that start with these
+    // (tab, CR and LF can no longer appear after terminal_safe; kept as a second line).
+    if (!safe.empty() && std::string_view("=+-@\t\r\n").contains(safe.front())) {
         v.push_back('\'');
     }
-    v.append(value);
+    v.append(safe);
     if (v.find_first_of(",\"\r\n") == std::string::npos) {
         return v;
     }

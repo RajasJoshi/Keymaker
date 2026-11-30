@@ -40,7 +40,7 @@ fortify_units() {
     "$READELF" --debug-dump=info "$1" 2>/dev/null | awk '
         /DW_TAG_compile_unit/ { cu = 1; p = "" }
         cu && /DW_AT_producer/ { p = $0 }
-        cu && /DW_AT_name/ { if ($0 ~ /\/(core|link|gateway)\//) { n++; if (p ~ /_FORTIFY_SOURCE=3/) ok++ } cu = 0 }
+        cu && /DW_AT_name/ { if ($0 ~ /\/(core|link|compute)\//) { n++; if (p ~ /_FORTIFY_SOURCE=3/) ok++ } cu = 0 }
         END { print n + 0, ok + 0 }'
 }
 # A property the linker sets only if every linked object has it, including
@@ -87,6 +87,10 @@ for bin in "$@"; do
         fi
     fi
     dis=$(our_code "$bin")
+    if [[ -z "$dis" ]]; then
+        echo "  (no keymaker:: functions found: stripped binary? the 'in our code' checks need symbols;"
+        echo "   check the unstripped build output instead)"
+    fi
     case "$machine" in
         *X86-64*|*x86-64*|*Advanced\ Micro\ Devices\ X86-64*)
             # -fcf-protection=full: endbr64 landing pads in our code (always

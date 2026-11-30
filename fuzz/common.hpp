@@ -96,7 +96,7 @@ template <std::size_t N> std::array<std::uint8_t, N> vec_array(const std::string
     return out;
 }
 
-/// The vector gateway, with the SPAKE2+ record from the reference vectors
+/// The vector compute, with the SPAKE2+ record from the reference vectors
 /// (no scrypt per run).
 inline std::shared_ptr<const device::DeviceIdentity> identity() {
     static const auto id = [] {
@@ -114,7 +114,7 @@ inline std::shared_ptr<const device::DeviceIdentity> identity() {
     return id;
 }
 
-/// The configurator's SPAKE2+ secrets for the vector gateway (from the vectors).
+/// The configurator's SPAKE2+ secrets for the vector compute (from the vectors).
 inline const spake2plus::ProverSecrets& prover_secrets() {
     static const auto s = [] {
         auto r = spake2plus::ProverSecrets::from_bytes(vec("w0_hex"), vec("w1_hex"));

@@ -10,6 +10,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <unistd.h>
 
 using namespace keymaker;
@@ -31,12 +32,13 @@ ResultBody success_body(std::string ssid = std::string(kSsid)) {
                       .uptime_s = 42};
 }
 
-/// A result signed the way the gateway signs it (PROTOCOL §7.3).
-configurator::SignedResult sign_result(const device::DeviceIdentity& dev, const ResultBody& body) {
+/// A result signed the way the compute signs it (PROTOCOL §7.3).
+configurator::SignedResult sign_result(const device::DeviceIdentity& dev, const ResultBody& body,
+                                       std::uint8_t session = 0x11) {
     configurator::SignedResult r;
     r.body = body;
     r.body_bytes = body.to_json();
-    r.transcript_hash.fill(0x11);
+    r.transcript_hash.fill(session); // stands in for the session's transcript hash
     r.sig_der = crypto::sign(dev.signing_key, crypto::result_digest(r.transcript_hash, r.body_bytes));
     r.cert_der = dev.cert_der;
     return r;
@@ -44,6 +46,11 @@ configurator::SignedResult sign_result(const device::DeviceIdentity& dev, const 
 
 configurator::SignedResult good() {
     return sign_result(*genuine(), success_body());
+}
+
+std::string read_file_abs(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
 cli::ReceiptCheck check(const Bytes& file) {
@@ -146,7 +153,9 @@ TEST(Receipts, CsvQuotesFieldsAndDefusesFormulas) {
     EXPECT_EQ(cli::csv_field("plain"), "plain");
     EXPECT_EQ(cli::csv_field("a,b"), "\"a,b\"");
     EXPECT_EQ(cli::csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
-    EXPECT_EQ(cli::csv_field("two\nlines"), "\"two\nlines\"");
+    EXPECT_EQ(cli::csv_field("two\nlines"), "two\\x0Alines") << "control characters are escaped";
+    EXPECT_EQ(cli::csv_field("\n=1+1"), "\\x0A=1+1") << "a leading LF cannot hide a formula";
+    EXPECT_EQ(cli::csv_field("\t=1"), "\\x09=1");
     EXPECT_EQ(cli::csv_field("=cmd|' /C calc'!A0"), "'=cmd|' /C calc'!A0");
     EXPECT_EQ(cli::csv_field("+1"), "'+1");
     EXPECT_EQ(cli::csv_field("-1"), "'-1");
@@ -197,12 +206,80 @@ TEST(Receipts, ADirectoryIsCheckedInNameOrderSkippingOtherFiles) {
     fs::remove_all(dir);
 }
 
-TEST(Receipts, SavingNeverOverwrites) {
+TEST(Receipts, SavingNeverOverwritesAndKeepsSameSecondResults) {
     const fs::path dir = fs::temp_directory_path() / ("keymaker-save-" + std::to_string(::getpid()));
     fs::remove_all(dir);
     auto first = cli::save_receipt(dir, good(), kNow);
     ASSERT_TRUE(first.has_value());
     EXPECT_EQ(first->filename(), "3F9A2C-1800000000.json");
-    EXPECT_FALSE(cli::save_receipt(dir, good(), kNow).has_value());
+    const std::string before = read_file_abs(*first);
+    auto second = cli::save_receipt(dir, good(), kNow); // same device, same second
+    ASSERT_TRUE(second.has_value());
+    EXPECT_EQ(second->filename(), "3F9A2C-1800000000-2.json");
+    EXPECT_EQ(read_file_abs(*first), before) << "the first receipt is untouched";
+    std::size_t files = 0;
+    for (const auto& e : fs::directory_iterator(dir)) {
+        EXPECT_NE(e.path().extension(), ".tmp") << "no temporary file is left behind";
+        ++files;
+    }
+    EXPECT_EQ(files, 2U);
+
+    const fs::path csv = dir / "out.csv";
+    ASSERT_TRUE(cli::write_new_file(csv, as_bytes(std::string_view("a\r\n")), 0644).has_value());
+    EXPECT_FALSE(cli::write_new_file(csv, as_bytes(std::string_view("b\r\n")), 0644).has_value());
+    EXPECT_EQ(read_file_abs(csv), "a\r\n");
     fs::remove_all(dir);
+}
+
+TEST(Receipts, ACopiedReceiptIsADuplicate) {
+    const fs::path dir = fs::temp_directory_path() / ("keymaker-dup-" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const configurator::SignedResult r = good();
+    const auto put = [&](const std::string& name, const Bytes& data) {
+        std::ofstream(dir / name, std::ios::binary)
+            .write(as_chars(data).data(), static_cast<std::streamsize>(data.size()));
+    };
+    put("a.json", cli::receipt_json(r, kNow));
+    put("b.json", cli::receipt_json(r, kNow + 3600)); // a copy with an edited received_at
+    put("c.json", cli::receipt_json(sign_result(*genuine(), success_body(), 0x22), kNow)); // another session
+    auto checks = cli::check_receipts(anchor(), dir);
+    ASSERT_TRUE(checks.has_value());
+    ASSERT_EQ(checks->size(), 3U);
+    EXPECT_TRUE(checks->at(0).verified);
+    EXPECT_FALSE(checks->at(1).verified);
+    EXPECT_EQ(checks->at(1).problem, "duplicate of a.json");
+    EXPECT_TRUE(checks->at(2).verified) << "the same device in another session is a new result: "
+                                        << checks->at(2).problem;
+    fs::remove_all(dir);
+}
+
+TEST(Receipts, TerminalOutputCannotCarryEscapeSequences) {
+    EXPECT_EQ(cli::terminal_safe("plain Wi-Fi \xC3\xA9"), "plain Wi-Fi \xC3\xA9") << "UTF-8 text stays";
+    EXPECT_EQ(cli::terminal_safe("\x1B[31mred"), "\\x1B[31mred");
+    EXPECT_EQ(cli::terminal_safe("a\rb\x7F"), "a\\x0Db\\x7F");
+    EXPECT_EQ(cli::terminal_safe("\xC2\x9B"
+                                 "2J"),
+              "\\u009B2J")
+        << "UTF-8 C1 CSI";
+}
+
+TEST(Receipts, ResultsAndExportsCarryOnlyTechnicalFields) {
+    // SECURITY_MODEL G13 / R20: a result, a receipt and a CSV row hold network
+    // facts only, never a person, a room or free text.
+    const std::set<std::string> allowed{"ok",     "device_id", "ssid",    "ip", "gateway", "gateway_reachable",
+                                        "reason", "boot_id",   "uptime_s"};
+    ResultBody failure = success_body();
+    failure.ok = false;
+    failure.reason = FailureReason::WrongPassword;
+    for (const ResultBody& b : {success_body(), failure}) {
+        const Bytes json = b.to_json();
+        const auto j = nlohmann::json::parse(json.begin(), json.end());
+        for (const auto& [key, value] : j.items()) {
+            EXPECT_TRUE(allowed.contains(key)) << "unexpected result field " << key;
+        }
+    }
+    EXPECT_EQ(cli::csv_header(), "device_id,received_at_utc,verified,problem,ssid,ip,router,router_reachable,boot_id,"
+                                 "uptime_s,cert_serial,file\r\n")
+        << "a new CSV column needs a G13 review first";
 }

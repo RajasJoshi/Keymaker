@@ -12,7 +12,7 @@ Status legend: solid boxes exist today (stages 1–3); dashed boxes are planned
 * [4. Device-certificate checks](#4-device-certificate-checks)
 * [5. Key schedule](#5-key-schedule)
 * [6. Encrypted records](#6-encrypted-records)
-* [7. Gateway session state machine](#7-gateway-session-state-machine)
+* [7. Compute session state machine](#7-compute-session-state-machine)
 * [8. Setup-code check and lockout](#8-setup-code-check-and-lockout)
 * [9. Configurator session state machine](#9-configurator-session-state-machine)
 * [10. Chunking and reassembly](#10-chunking-and-reassembly)
@@ -21,7 +21,7 @@ Status legend: solid boxes exist today (stages 1–3); dashed boxes are planned
 * [13. Safety tooling](#13-safety-tooling)
 * [14. Fuzzing](#14-fuzzing)
 * [15. Memory safety rules in the code](#15-memory-safety-rules-in-the-code)
-* [16. Gateway agent (stage 3)](#16-gateway-agent-stage-3)
+* [16. Compute agent (stage 3)](#16-compute-agent-stage-3)
 
 ---
 
@@ -30,12 +30,12 @@ Status legend: solid boxes exist today (stages 1–3); dashed boxes are planned
 ```mermaid
 flowchart TB
     subgraph bins["Executables"]
-        GW["keymaker-gateway<br/>gateway/glib/: BlueZ, NetworkManager,<br/>status service (GDBus, libnm)"]
+        GW["keymaker-compute<br/>compute/glib/: BlueZ, NetworkManager,<br/>status service (GDBus, libnm)"]
         CFG["keymaker<br/>command-line configurator<br/>(stages 4-5)"]
         FAC["keymaker-factory<br/>(stages 4-5)"]
     end
 
-    subgraph gw["gateway/ : keymaker_gateway (no GLib, no radio)"]
+    subgraph gw["compute/ : keymaker_compute (no GLib, no radio)"]
         AG["agent.cpp<br/>Agent: lifecycle, one session,<br/>timers, Wi-Fi bookkeeping"]
         GF["files.cpp<br/>attempt counter, state, identity<br/>(atomic writes, fail closed)"]
     end
@@ -128,11 +128,11 @@ flowchart LR
         TX["TX characteristic<br/>notify"]
     end
 
-    subgraph D["Gateway process"]
+    subgraph D["Compute process"]
         PL["PeripheralLink<br/>BlueZ GATT or sim"]
         DR["Reassembler"]
         DS["DeviceSession<br/>(keymaker_core)"]
-        APP["Gateway agent<br/>Wi-Fi, state, store (stage 3)"]
+        APP["Compute agent<br/>Wi-Fi, state, store (stage 3)"]
     end
 
     CS -- "message bytes" --> CL
@@ -172,7 +172,7 @@ sequenceDiagram
     participant T as Technician
     participant C as ConfiguratorSession
     participant D as DeviceSession
-    participant G as Gateway agent (stage 3)
+    participant G as Compute agent (stage 3)
     participant N as Wi-Fi network
 
     T->>C: label (ID 3F9A2C + setup code)
@@ -199,7 +199,7 @@ sequenceDiagram
     D->>G: RequestEvent SetWifiRequest(credentials)
     G->>D: reply_status(connecting)
     D->>C: enc status connecting
-    G->>N: join (WPA2 / WPA3), DHCP, ping gateway
+    G->>N: join (WPA2 / WPA3), DHCP, ping compute
     N-->>G: IP address
     G->>D: reply_result(body)
     Note over D: sig = ECDSA(device key,<br/>SHA-256(label, result, TH, body))
@@ -258,7 +258,7 @@ extensions itself.
 flowchart TD
     CODE["10-digit setup code + device ID"] --> PB["scrypt N=2^17 r=8 p=1 (128 MiB),<br/>salt = SHA-256(label, spake2plus-salt, ID)"]
     PB --> W["w0, w1 (configurator, every session)"]
-    W --> REC["factory: record = w0, L = w1 P<br/>(the gateway stores only this)"]
+    W --> REC["factory: record = w0, L = w1 P<br/>(the compute stores only this)"]
 
     W --> XS["shareP = x P + w0 M"]
     REC --> YS["shareV = y P + w0 N"]
@@ -310,7 +310,7 @@ flowchart TD
     end
 ```
 
-## 7. Gateway session state machine
+## 7. Compute session state machine
 
 `DeviceSession` (one per BLE connection).
 
@@ -325,7 +325,7 @@ stateDiagram-v2
     AwaitConfirm --> Closed : anything other than M4
     Ready --> Ready : scan / set_wifi, emit Request
     Ready --> Ready : invalid set_wifi, send bad_request
-    Ready --> Closed : finish, gateway sends bye
+    Ready --> Closed : finish, compute sends bye
     Ready --> Closed : bad record, replay, unexpected message
     Closed --> [*]
 ```
@@ -333,7 +333,7 @@ stateDiagram-v2
 ## 8. Setup-code check and lockout
 
 `DeviceSession::on_hello` / `on_confirm` with an `AttemptStore`
-(`MemoryAttemptStore` in tests, a file on the gateway in stage 3). confirmV in
+(`MemoryAttemptStore` in tests, a file on the compute in stage 3). confirmV in
 M3 lets the peer test one guess, so the attempt is written to disk **before**
 M3 goes out: disconnecting or cutting power cannot give a free guess.
 
@@ -434,17 +434,18 @@ flowchart TB
         SP2 --> PY["tests/vectors/generate.py<br/>+ Python cryptography"]
         PY --> VEC["handshake_v1.json<br/>56 pinned values"]
     end
-    subgraph gtest["ctest (GoogleTest, 112 tests + 2 on D-Bus, 2 Python end-to-end)"]
+    subgraph gtest["ctest (GoogleTest, 114 tests + 2 on D-Bus, 3 Python end-to-end)"]
         TV["test_vectors.cpp<br/>11 tests: byte-for-byte vs reference"]
         TS["test_session.cpp<br/>35 tests: normal flow + attacks"]
-        TG["test_gateway.cpp + test_gateway_files.cpp<br/>32 tests: agent core and its files"]
+        TG["test_compute.cpp + test_compute_files.cpp<br/>32 tests: agent core and its files"]
         TEN["test_engine.cpp<br/>9 tests: keymaker engine vs the real agent"]
-        TRC["test_receipts.cpp<br/>10 tests: verify, tamper, CSV"]
+        TRC["test_receipts.cpp<br/>12 tests: verify, tamper, duplicates,<br/>CSV, safe writes, terminal escaping"]
         TF["test_factory.cpp<br/>4 tests: personalize, load, handshake"]
         TCLI["Cli.EndToEnd<br/>keymaker binary: JSON mode, factory,<br/>--loop, verify-receipts, export-csv, no secrets"]
+        TGUI["Gui.Driver<br/>keymaker-gui JobDriver vs the real<br/>keymaker + agent, no display"]
         TD["test_status_service.cpp<br/>2 tests under dbus-run-session"]
-        TPY["Gateway.PythonConfiguratorOverSim<br/>tests/hw/provision.py vs the real agent<br/>(tests/sim/sim_gateway.cpp)"]
-        TP["test_spake2plus.cpp<br/>6 tests: RFC 9383 vector, hostile shares"]
+        TPY["Compute.PythonConfiguratorOverSim<br/>tests/hw/provision.py vs the real agent<br/>(tests/sim/sim_compute.cpp)"]
+        TP["test_spake2plus.cpp<br/>7 tests: RFC 9383 vector, hostile shares"]
         TE["test_e2e.cpp<br/>2 tests: real sockets, 2 threads, air capture"]
         TB["test_base64.cpp<br/>2 tests: strict decoding"]
     end
@@ -459,8 +460,20 @@ flowchart TB
         J5["release: amd64 + arm64<br/>+ check-hardening.sh"]
         J6["tidy: clang-tidy, findings are errors"]
         J7["fuzz: 9 targets x 60 s"]
-        J8["gateway-deb: Ubuntu 24.04 + Debian 13,<br/>amd64 + arm64: teton-gateway + keymaker .deb, SBOMs"]
+        J8["compute-deb: Ubuntu 24.04 + Debian 13,<br/>amd64 + arm64: teton-compute + keymaker .deb, SBOMs,<br/>desktop-file-validate"]
+        J9["arch-package: archlinux container,<br/>makepkg (all tests), install, SBOM"]
     end
+    subgraph cq[".github/workflows/codeql.yml (pushes, pull requests, weekly)"]
+        Q1["CodeQL security-extended:<br/>C/C++ (release build, no tests),<br/>Python (GUI, scripts), workflows"]
+    end
+    subgraph rel[".github/workflows/release.yml (v* tag, pushed by the owner)"]
+        R1["version: tag = vX.Y.Z = project version<br/>= PKGBUILD pkgver"]
+        R2["ci.yml as a reusable workflow<br/>(every job above)"]
+        R3["publish: SHA256SUMS,<br/>Sigstore build-provenance attestations,<br/>draft GitHub Release"]
+        R1 --> R2 --> R3
+    end
+    J8 --> R3
+    J9 --> R3
     ref --> J1
     gtest --> J3
     gtest --> J4
@@ -523,12 +536,12 @@ round-trip (base64, labels, result bodies, profiles, chunking).
 | Fail closed | the SPAKE2+ attempt is written to disk before confirmV is sent; a failed write closes the session |
 | No IV chosen by Keymaker | AES-GCM IVs come from the crypto module's DRBG (`aead::seal`); the explicit-IV path exists only for test vectors and fuzzing |
 
-## 16. Gateway agent (stage 3)
+## 16. Compute agent (stage 3)
 
-`gateway::Agent` (`gateway/src/agent.cpp`) is sans-IO like the sessions: the
-daemon (`gateway/glib/main.cpp`) turns BlueZ, NetworkManager and D-Bus events
+`compute::Agent` (`compute/src/agent.cpp`) is sans-IO like the sessions: the
+daemon (`compute/glib/main.cpp`) turns BlueZ, NetworkManager and D-Bus events
 into calls on it and carries out the `Action`s it returns. Full design:
-`docs/GATEWAY.md`.
+`docs/COMPUTE.md`.
 
 ```mermaid
 stateDiagram-v2
@@ -587,7 +600,7 @@ GLib timeout armed for it and calls `on_timer()`.
 
 ## 17. Configurator: one job (stage 4)
 
-`cli::Engine::run` (`cli/src/engine.cpp`) drives one gateway through
+`cli::Engine::run` (`cli/src/engine.cpp`) drives one compute through
 `ConfiguratorSession`; the front end (wizard or JSON mode) only shows events
 and answers questions. Full design: `docs/CONFIGURATOR.md`.
 
@@ -617,7 +630,7 @@ sequenceDiagram
     participant K as keymaker (Ui)
     participant E as Engine
     participant R as BluezRadio
-    participant G as Teton gateway
+    participant G as Teton compute
     T->>K: label (typed, scanned, or JSON on stdin)
     K->>E: run(job)
     E->>R: find, connect, Pair (our agent: this device only)
@@ -629,7 +642,7 @@ sequenceDiagram
     E->>G: set_wifi (sealed)
     G-->>E: signed result
     E->>G: finish
-    G-->>E: bye (gateway commits)
+    G-->>E: bye (compute commits)
     E->>K: Outcome (receipt, confirmed)
     K->>T: "online" + receipt file / {"event":"succeeded"}
 ```
@@ -665,3 +678,60 @@ flowchart LR
     Y --> C
 ```
 
+## 19. Technician GUI and releases (stage 6)
+
+```mermaid
+sequenceDiagram
+    participant T as technician
+    participant W as keymaker-gui (GTK window)
+    participant D as JobDriver (no GTK)
+    participant K as keymaker --json
+    participant G as Teton compute
+    T->>W: label (hidden field), network, Start
+    W->>K: start (Gio.Subprocess, no secret in argv)
+    K-->>D: need_label
+    D->>K: {"answer":"label"} on stdin (field cleared)
+    K->>G: BLE, handshake (all in keymaker)
+    K-->>D: scanning / found / authenticated / choose_network / need_password
+    D->>W: progress, ask_network, ask_password
+    W-->>D: SSID, password (field cleared)
+    D->>K: answers on stdin
+    K-->>D: succeeded (receipt or receipt_error) / failed
+    D->>W: finished
+    W->>T: one compute: Close (Try again on failure)<br/>batch: Next compute / Done, tally
+```
+
+```mermaid
+flowchart LR
+    TAG(["owner pushes vX.Y.Z"]) --> V{"tag = v + CMake version<br/>= PKGBUILD pkgver?"}
+    V -- no --> STOP[/"release stops"/]
+    V -- yes --> CI["ci.yml (reusable):<br/>full safety gate"]
+    CI --> DEB["12 x .deb + SBOM<br/>(Ubuntu 24.04, Debian 13; amd64, arm64)"]
+    CI --> ARCH["Arch package + SBOM<br/>(makepkg, all tests)"]
+    DEB --> PUB["publish: count files, SHA256SUMS,<br/>Sigstore build provenance"]
+    ARCH --> PUB
+    PUB --> DRAFT[/"draft GitHub Release<br/>(owner reviews, publishes)"/]
+```
+
+
+## 20. Risk-register fixes (2026-11-30)
+
+Enrollment (R18): the key stays on the compute; the factory signs a request
+and prints the device label and the removable setup card (R16, R11).
+
+```mermaid
+sequenceDiagram
+    participant C as compute (keymaker-compute enroll)
+    participant S as factory station (keymaker factory personalize --csr)
+    participant P as printer
+    C->>C: key: generate into device.key,<br/>or load a TPM / token key (device.key.uri)
+    C->>S: certificate request (PKCS#10, Teton-ID, signed by the key)
+    S->>S: verify the request's signature, P-256, device ID
+    S->>S: issue device.crt (CA:FALSE, digitalSignature, clientAuth)<br/>draw the 10-digit code, derive verifier.json
+    S->>P: device-label.txt (ID only) and setup-card.txt (ID + code)
+    S->>C: device.crt, verifier.json
+    S->>S: delete the directory (no copy of the code)
+    C->>C: at start: key belongs to certificate? else refuse
+```
+
+802.1X EAP-TLS (R17) is designed, not built: PROTOCOL §17.
