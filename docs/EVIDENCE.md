@@ -47,7 +47,9 @@ Open `compute.btsnoop` in Wireshark (or `btmon -r ~/ev/compute.btsnoop`):
   before the first `btatt` Write Request to the RX handle.
 * `btatt`: the writes and notifications are random-looking bytes in steps of
   256-byte records; no readable text.
-* LE Connection Complete: the peer address is random (resolvable private).
+* LE Connection Complete: the peer address is random (resolvable private) when
+  the provisioning device sets `Privacy = device` (CONFIGURATOR §5); otherwise
+  it is the adapter's public address.
 * `btmon -r ~/ev/compute.btsnoop > ~/ev/compute.txt`, then the §2 search on
   `compute.txt` must find nothing.
 
@@ -92,9 +94,14 @@ Paired` on both devices: empty.
 * The wrong setup code `TETON:1;ID=3F9A2C;CODE=1111122222;` five times, then
   a sixth: `locked_out` with `retry_after`; after `sudo systemctl restart
   keymaker-compute` it is still locked.
-* Bluetooth switched off on the provisioning device right after
-  "Connecting": 5 minutes later `keymaker-compute status` on the compute says
-  unprovisioned (rolled back).
+* A joined network that is never confirmed. On the provisioning device:
+  `keymaker-provision --label 'TETON:1;ID=3F9A2C;CODE=4821390756;' --ssid NAME
+  --security wpa3 --no-finish` stops after the signed success. The compute logs
+  `pending`; 5 minutes later it logs `rolled_back` and
+  `keymaker-compute status` says unprovisioned.
+* Bluetooth switched off on the provisioning device at "Connecting", before the
+  result: the compute cancels the join and stays unprovisioned (there is nothing
+  to roll back).
 
 ## 4. Designed, not in the code: capture and checker scripts
 

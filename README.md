@@ -93,13 +93,11 @@ More: [`docs/GUIDE.md`](docs/GUIDE.md) §3 to §5.
 
 ## On real hardware
 
-<!-- Uncomment once the photo is in docs/real-world/photos/.
 <p align="center">
-  <img alt="A Teton compute being provisioned with keymaker" src="docs/real-world/photos/setup.jpg" width="720">
+  <img alt="The GUI reports the compute online, with the compute's own journal beside it" src="docs/real-world/photos/online.png" width="720">
 </p>
--->
 
-Photos and logs from provisioning a Raspberry Pi 5 compute over Bluetooth
+Screenshots from provisioning a Raspberry Pi 5 compute over Bluetooth
 Low Energy: [`docs/real-world/README.md`](docs/real-world/README.md).
 
 ## Components

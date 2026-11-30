@@ -1,0 +1,47 @@
+# btmon excerpt, first session. Addresses replaced; packets between these are omitted.
+> LE-ACL: Handle 64 [MAC] flags 0x02 dlen 11  #153 [hci0] 39.223308
+      SMP: Pairing Request (0x01) len 6
+        IO capability: NoInputNoOutput (0x03)
+        OOB data: Authentication data not present (0x00)
+        Authentication requirement: Bonding, No MITM, SC, No Keypresses (0x09)
+        Max encryption key size: 16
+        Initiator key distribution: EncKey Sign LinkKey (0x0d)
+        Responder key distribution: EncKey IdKey Sign LinkKey (0x0f)
+
+< LE-ACL: Handle 64 [5/7] [MAC] flags 0x00 dlen 11  #154 [hci0] 39.223321
+      SMP: Pairing Response (0x02) len 6
+        IO capability: NoInputNoOutput (0x03)
+        OOB data: Authentication data not present (0x00)
+        Authentication requirement: Bonding, No MITM, SC, No Keypresses (0x09)
+        Max encryption key size: 16
+        Initiator key distribution: EncKey Sign (0x05)
+        Responder key distribution: EncKey Sign (0x05)
+
+> HCI Event: Encryption Change (0x08) plen 4              #181 [hci0] 39.954382
+        Status: Success (0x00)
+        Handle: 64 (LE-ACL) Address: AA:BB:CC:DD:EE:01 (Raspberry Pi (Trading) Ltd)
+        Encryption: Enabled with AES-CCM (0x01)
+
+> LE-ACL: Handle 64 [MAC] flags 0x02 dlen 126  #209 [hci0] 41.418153
+      ATT: Write Request (0x12) len 121
+        Handle: 0x003a Type: Vendor specific (6e5f0002-b2c4-4d1e-9a3f-7465746f6e01)
+          Data[119]:
+          … (bytes omitted)
+
+> LE-ACL: Handle 64 [MAC] flags 0x02 dlen 80  #218 [hci0] 41.563834
+      ATT: Write Request (0x12) len 75
+        Handle: 0x003a Type: Vendor specific (6e5f0002-b2c4-4d1e-9a3f-7465746f6e01)
+          Data[73]:
+          … (bytes omitted)
+
+> LE-ACL: Handle 64 [MAC] flags 0x01 dlen 170  #225 [hci0] 41.664736
+      ATT: Write Request (0x12) len 416
+        Handle: 0x003a Type: Vendor specific (6e5f0002-b2c4-4d1e-9a3f-7465746f6e01)
+          Data[158]:
+        c0 7b 22 74 22 3a 22 65 6e 63 22 2c 22 6e 22 3a  .{"t":"enc","n":
+        31 2c 22 69 76 22 3a 22 79 4e 39 46 4b 70 61 75  1,"iv":"yN9FKpau
+        73 46 33 50 6a 64 7a 48 22 2c 22 63 74 22 3a 22  sF3PjdzH","ct":"
+        6f 70 4d 76 78 4d 38 65 47 52 51 63 2b 6e 6f 74  opMvxM8eGRQc+not
+        6b 50 2b 6f 4f 78 43 35 41 69 6e 67 4c 77 4b 50  kP+oOxC5AingLwKP
+        66 66 6b 6e 37 6e 51 6d 76 77 76 73 44 2f 50 2b  ffkn7nQmvwvsD/P+
+        …

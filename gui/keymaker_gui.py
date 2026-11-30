@@ -229,7 +229,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:
             p.append(grid)
             p.append(label("Scan the setup card, or type ID and code (3F9A2C 12345-67890):"))
             self.label_entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
-            self.label_entry.set_property("placeholder-text", "label")
+            self.label_entry.set_property("placeholder-text", "setup card")
             self.label_entry.connect("activate", lambda _e: self.start_job())  # scanners end with Enter
             p.append(self.label_entry)
             self.start_note = label("", "bad")
@@ -338,7 +338,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:
             if not text:
                 self.start_note.set_text("Scan or type the setup card first.")
                 return
-            self.label_entry.set_text("")  # the label holds the setup code
+            self.label_entry.set_text("")  # the card holds the setup code
             security = SECURITY_CHOICES[self.security.get_selected()]
             cmd = build_command(args.keymaker, self.ssid.get_text().strip(), security,
                                 self.country.get_text().strip(), args.sim)

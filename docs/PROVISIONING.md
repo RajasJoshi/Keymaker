@@ -108,8 +108,9 @@ other end, so all authentication is in the application protocol (section 2).
    about 0.3 s measured on a laptop). The compute never runs this step.
 4. It scans for exactly `Teton-3F9A2C` with the Keymaker service UUID,
    connects, pairs (LE Secure Connections, Just Works), requests ATT MTU
-   517 and subscribes to TX notifications. The laptop uses a rotating private
-   Bluetooth address, so technicians cannot be tracked between sites.
+   517 and subscribes to TX notifications. With private
+   addresses turned on (`GUIDE.md` §3), the laptop's Bluetooth address rotates,
+   so technicians cannot be tracked between sites by it.
 
 ### 1.5 The handshake
 

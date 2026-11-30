@@ -608,7 +608,7 @@ designed for FIPS 140-3 environments.
 | Replay, reorder, reflection, injection of records | — | Counters, direction tags and TH in the AAD; GCM tags | Rejected; session ends |
 | Injected plaintext error after authentication (a fake `locked_out`, say) | Protected against passive attackers only | Configurator refuses plaintext errors after `auth_ok` (§8) | Session ends; nothing misleading reaches the technician |
 | Message length analysis | Not protected | Record padding (§5) | Credential lengths hidden within 256-byte blocks |
-| Tracking | Configurator uses private addresses (§2.5) | — | Computes only advertise while unprovisioned and their ID is public anyway |
+| Tracking | Configurator should use private addresses (§2.5; a setting of its Bluetooth stack). Without it, its public address is visible | — | Computes only advertise while unprovisioned and their ID is public anyway |
 | Denial of service | Not protected (jamming, disconnects) | Lockout can be triggered by anyone in range; an attacker can also occupy the setup window | Accepted: at most a 1-hour delay per lock, the technician sees `locked_out` with `retry_after`; a closed window is reopened by power-cycling or the local request |
 | Metadata | Advertising is public | — | Visible: that a session happened, when, and the compute's ID |
 | Stolen site-profile file (§11) | — | PBKDF2 with 600 000 iterations per passphrase guess, passphrases of at least 12 characters, AES-256-GCM | Slowed, not prevented: a weak passphrase can be guessed offline. The passphrase travels separately from the file |

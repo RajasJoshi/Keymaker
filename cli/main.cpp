@@ -1,6 +1,6 @@
 // keymaker: the configurator (ARCHITECTURE §2, CONFIGURATOR.md).
 //
-//   keymaker                       guided wizard: scan the label, pick or confirm
+//   keymaker                       guided wizard: scan the setup card, pick or confirm
 //                                  the network, type the password
 //   keymaker --json                the same engine as JSON Lines on stdin/stdout
 //   keymaker --loop                one compute after another
@@ -9,7 +9,7 @@
 //   keymaker factory personalize   a new identity for one compute (PROVISIONING §1.1)
 //
 // Secrets never come from arguments or the environment (other local users can
-// read both through /proc): the label and the Wi-Fi password are typed, or
+// read both through /proc): the setup card and the Wi-Fi password are typed, or
 // arrive on stdin in JSON mode.
 
 #include "keymaker/cli/catalogue.hpp"
@@ -110,7 +110,7 @@ Result<Label> parse_label_input(std::string_view text) {
     }
     const auto space = text.find(' ');
     if (space == std::string_view::npos) {
-        return fail(ErrorKind::Invalid, "scan the label, or type the ID and the code: 3F9A2C 12345-67890");
+        return fail(ErrorKind::Invalid, "scan the setup card, or type the ID and the code: 3F9A2C 12345-67890");
     }
     return Label::make(text.substr(0, space), text.substr(space + 1));
 }
@@ -437,8 +437,9 @@ LabelInput next_label(const Options& o, bool first) {
             std::optional<Secret> text = kind == "label" ? take_secret(*a, "label") : std::nullopt;
             if (!text) {
                 if (o.loop) {
-                    emit(
-                        Json{{"event", "failed"}, {"code", "invalid_answer"}, {"message", "expected a label or stop"}});
+                    emit(Json{{"event", "failed"},
+                              {"code", "invalid_answer"},
+                              {"message", "expected a setup card (label) or stop"}});
                     in.invalid = in.reported = true;
                 }
                 return in;
@@ -928,7 +929,7 @@ constexpr std::string_view kUsage =
     "       keymaker factory personalize --ca-cert FILE --ca-key FILE (--csr FILE | --device-id ID | --counter FILE)\n"
     "                                    [--out DIR] [--validity-days N]\n"
     "       keymaker --version\n"
-    "The label and the Wi-Fi password are typed (or sent on stdin with --json), never given as arguments.\n"
+    "The setup card and the Wi-Fi password are typed (or sent on stdin with --json), never given as arguments.\n"
     "Exit: 0 online, 1 failed, 2 usage, 3 joined but not confirmed.\n";
 
 /// Subcommands: `factory personalize`, `verify-receipts`, `export-csv`.

@@ -408,7 +408,10 @@ key leak later.
 
 ### G11. Technicians are not trackable by radio address
 
-* **Controls:** configurators use resolvable private addresses (§2.5).
+* **Controls:** configurators should use resolvable private addresses (§2.5), a
+  setting of the technician machine's bluetoothd (`Privacy = device`,
+  `CONFIGURATOR.md` §5); the `keymaker` package does not set it. Without it the
+  adapter's public address is visible on the air.
 * **Limit:** computes advertise their ID during the setup window while
   unprovisioned; their identity is public by design (R8).
 

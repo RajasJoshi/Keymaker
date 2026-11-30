@@ -187,6 +187,28 @@ compute.
 | No bond kept | `Adapter1.Pairable = true` with `PairableTimeout = 0` while unprovisioned (Linux refuses pairing from a central that asks to bond when the compute is not bondable, and BlueZ asks to bond by default). The agent's `RequestAuthorization` admits only the current session's configurator. `Adapter1.RemoveDevice()` after every disconnection deletes the device and its keys, and at startup the agent removes any paired or bonded device a crash left behind (`removed_leftover_bond` in the journal). `[General] JustWorksRepairing = never` | pairing succeeds with a default (bondable) configurator; after the session `bluetoothctl devices Paired` on the compute lists nothing |
 | Encrypted characteristics | `encrypt-*` flags (§4.1) | reading INFO before pairing fails (EVIDENCE.md E3 for writes) |
 
+> **Warning: Bluetooth MIDI on desktop images.** Desktop Linux images (PipeWire)
+> can offer a Bluetooth MIDI service and look for one on every device they
+> connect to, on the compute and on the provisioning device.
+> `--noplugin=midi` stops only bluetoothd's own MIDI client on the compute: it
+> does not stop the desktop's audio software from offering the service, and it
+> does not apply to the provisioning device. The MIDI characteristic needs
+> encryption, so an early read of it makes the reading side ask for pairing
+> while the configurator is pairing too, which can delay or drop the connection.
+> It does not weaken the link or expose credentials (§3 of `DESIGN.md`).
+>
+> * Use an image without a desktop (Raspberry Pi OS Lite) for computes.
+> * Check that the option is active: `ps -o args= -C bluetoothd` on the compute
+>   must show `--noplugin=midi`; if not, `sudo systemctl daemon-reload` and
+>   `sudo systemctl restart bluetooth keymaker-compute`.
+> * If pairing fails on a desktop image, stop the audio services of the logged-in
+>   user on both devices and try again: `systemctl --user stop pipewire.socket
+>   pipewire-pulse.socket pipewire pipewire-pulse wireplumber`. This also stops
+>   sound until they are started again or the device restarts.
+> * To see it in a `btmon` trace, look for service
+>   `03b80e5a-ede8-4b33-a751-6ce34ec4c700` or characteristic
+>   `7772e5db-3868-4112-a1a9-f2669d106bf3`.
+
 ### 4.3 Only one configurator at a time (PROTOCOL §2.3)
 
 BlueZ's D-Bus GATT server cannot send a message to one client only: a

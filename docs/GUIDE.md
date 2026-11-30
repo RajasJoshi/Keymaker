@@ -51,7 +51,7 @@ next try. Things to try:
 
 | Try | What happens |
 |---|---|
-| a wrong code: `TETON:1;ID=3F9A2C;CODE=1111122222;` | "Wrong setup code, 4 tries left"; five wrong codes lock it (30 s, doubling) |
+| a wrong code: `TETON:1;ID=3F9A2C;CODE=1111122222;` | "Wrong setup code"; after five wrong codes it is locked out (30 s, doubling) |
 | the device label: `TETON:1;ID=3F9A2C;` | "this is the device label (ID only): scan the setup card" |
 | `keymaker --sim PORT --json` | the JSON Lines protocol a script or the GUI speaks |
 | `python3 gui/keymaker_gui.py --sim PORT --keymaker build/release/cli/keymaker` | the technician GUI against the simulated compute |
@@ -109,6 +109,13 @@ code `48213-90756`) when the compute has none, starts `keymaker-compute`, and
 opens a 15-minute setup window. The demo identity is for a lab only:
 `keymaker factory personalize` makes a unique one (§5).
 
+**On the provisioning device, turn on private Bluetooth addresses**, so that it
+cannot be recognised between sites by a fixed address (`docs/SECURITY_MODEL.md`
+G11). In `/etc/bluetooth/main.conf`, under `[General]`, set `Privacy = device`,
+then `sudo systemctl restart bluetooth`. This applies to the whole device, not
+only Keymaker, and disconnects Bluetooth devices in use. It is not set by the
+package. Do not set it on the compute.
+
 On the compute, `sudo keymaker-compute status` shows the state (or add your
 user to the `keymaker-admin` group to run it, `reset` and `open-window`
 without sudo).
@@ -158,6 +165,11 @@ is in `docs/CONFIGURATOR.md` §4. The common ones: *not advertising* (the
 setup window closed: power-cycle or `open-window`), *wrong setup code*
 (check the card; five tries, then a lockout of 30 s doubling to 1 hour),
 *password rejected* (try again in the same session).
+
+> **Pairing fails or is slow on a desktop image?** The desktop's audio software
+> (PipeWire) can offer Bluetooth MIDI and interfere with pairing. Prefer
+> Raspberry Pi OS Lite on computes; what to check and the workaround are in
+> `docs/COMPUTE.md` §4.2.
 
 ---
 

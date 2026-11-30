@@ -91,9 +91,9 @@ Each entry says what happened and what to do next, for example:
 
 | Code | Text |
 |---|---|
-| `auth_failed` | Wrong code, 3 tries left. Check the label and scan it again. |
+| `auth_failed` | Wrong setup code. Check the setup card and scan it again. |
 | `locked_out` | Too many wrong codes. This compute accepts a new try in 4 minutes. |
-| `wrong_device` | This is not the compute on the label. Check you scanned the right one. |
+| `wrong_device` | This is not the compute on the setup card. Check you scanned the right one. |
 | `network_not_found` | The compute cannot see "Wing4-Clinical" from where it is mounted. |
 | `wrong_password` | The Wi-Fi password for "Wing4-Clinical" was rejected. |
 

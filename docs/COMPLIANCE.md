@@ -41,7 +41,7 @@ clinical data (G13, enforced by `Receipts.ResultsAndExportsCarryOnlyTechnicalFie
 | Device identity (key, certificate, SPAKE2+ record) | the compute (`/var/lib/keymaker/identity`) | no | the device's life |
 | Receipts and CSV exports: device ID, SSID, IP and router address, reachability, boot ID, uptime, receive time, certificate serial | the technician's device (`~/.local/share/keymaker/receipts`) | not on their own; **can become personal data** when the operator links a device ID or IP address to a resident or room | **none defined** (gap: §3) |
 | Journal lines on the compute | systemd journal | no (tested: no secrets, no personal data) | the journal's configuration |
-| Bluetooth addresses | the air | the technician's laptop uses private, rotating addresses (G11); the compute's ID is public | — |
+| Bluetooth addresses | the air | the technician's laptop uses private, rotating addresses when its Bluetooth is set up for them (G11, `GUIDE.md` §3); the compute's ID is public | — |
 
 ## 3. GDPR
 
@@ -78,7 +78,7 @@ entities, so the technical safeguards apply to how it behaves on them.
 |---|---|---|---|
 | CC3.1–CC3.4 | risk assessment | `SECURITY_MODEL.md`: assets, adversaries, risk register with status | review it on a schedule |
 | CC6.1 | logical access | least privilege on the compute (D-Bus policy, dedicated `keymaker` user, systemd sandbox, `COMPUTE.md` §9) | **R21**: two-factor authentication, branch protection, required review, protected tags (`RELEASE.md` §1.3); access reviews |
-| CC6.6, CC6.7 | boundary protection, transmission | no inbound service; encrypted provisioning; private configurator addresses | site firewalling and segmentation |
+| CC6.6, CC6.7 | boundary protection, transmission | no inbound service; encrypted provisioning; private configurator addresses where configured (G11) | site firewalling and segmentation |
 | CC6.8 | unauthorised or malicious software | attested releases, `SHA256SUMS`, SBOMs (SPDX 3.0.1), SHA-pinned actions | verify attestations before installing; allow-list software on devices |
 | CC7.1 | vulnerability and configuration monitoring | CodeQL, clang-tidy, sanitizers, fuzzing, Dependabot on every change; `keymaker-compute-audit` | act on findings; monitor deployed computes |
 | CC7.2–CC7.5 | monitoring, incident response, recovery | journal events, signed receipts, the evidence procedure (`docs/EVIDENCE.md`), a vulnerability disclosure route (`SECURITY.md`) | incident response plan |

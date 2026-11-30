@@ -26,13 +26,13 @@ Scan the setup card, or type ID and code (3F9A2C 12345-67890):
   Checking it is a genuine Teton compute ... ok
 
   The compute can see:
-    1) Shrirang  (strong, wpa3)
-    2) Shrirang2G  (fair, wpa2)
+    1) StMarys-Devices  (strong, wpa3)
+    2) StMarys-Guest  (fair, wpa2)
   Join which network? [1-2, Enter to cancel]  1
-  Wi-Fi password for Shrirang:
-  Connecting to Shrirang ...
+  Wi-Fi password for StMarys-Devices:
+  Connecting to StMarys-Devices ...
 
-✔ Teton-3F9A2C is online on Shrirang, IP 192.168.0.22.
+✔ Teton-3F9A2C is online on StMarys-Devices, IP 192.168.50.23.
   Receipt saved: /home/pi/.local/share/keymaker/receipts/3F9A2C-1795950345.json
 ```
 
@@ -138,15 +138,15 @@ configurator and the seam `keymaker-gui` (§9) plugs into.
 → {"v":1,"event":"found","device_id":"3F9A2C","rssi":-58}
 → {"v":1,"event":"authenticating"}
 → {"v":1,"event":"authenticated","device_id":"3F9A2C"}
-→ {"v":1,"event":"choose_network","networks":[{"ssid":"Shrirang","signal":82,"security":"wpa3"}]}
-← {"v":1,"answer":"network","ssid":"Shrirang"}
-→ {"v":1,"event":"need_password","ssid":"Shrirang"}
+→ {"v":1,"event":"choose_network","networks":[{"ssid":"StMarys-Devices","signal":82,"security":"wpa3"}]}
+← {"v":1,"answer":"network","ssid":"StMarys-Devices"}
+→ {"v":1,"event":"need_password","ssid":"StMarys-Devices"}
 ← {"v":1,"answer":"password","psk":"…"}
-→ {"v":1,"event":"connecting","ssid":"Shrirang"}
-→ {"v":1,"event":"wifi_failed","code":"wrong_password","message":"The Wi-Fi password for \"Shrirang\" was rejected.","ssid":"Shrirang"}
+→ {"v":1,"event":"connecting","ssid":"StMarys-Devices"}
+→ {"v":1,"event":"wifi_failed","code":"wrong_password","message":"The Wi-Fi password for \"StMarys-Devices\" was rejected.","ssid":"StMarys-Devices"}
 → {"v":1,"event":"need_retry","code":"wrong_password",…}
 ← {"v":1,"answer":"retry","retry":true}
-→ {"v":1,"event":"succeeded","device_id":"3F9A2C","ssid":"Shrirang","ip":"192.168.0.22","confirmed":true,"receipt":"…/3F9A2C-1795950345.json"}
+→ {"v":1,"event":"succeeded","device_id":"3F9A2C","ssid":"StMarys-Devices","ip":"192.168.50.23","confirmed":true,"receipt":"…/3F9A2C-1795950345.json"}
 ```
 
 | Event | Fields |
@@ -165,7 +165,7 @@ it would land in the shell history and briefly in `/proc`:
 ```bash
 read -rs PSK
 printf '%s\n' '{"v":1,"answer":"label","label":"TETON:1;ID=3F9A2C;CODE=4821390756;"}' \
-  "{\"v\":1,\"answer\":\"password\",\"psk\":\"$PSK\"}" | keymaker --json --ssid Shrirang --security wpa3
+  "{\"v\":1,\"answer\":\"password\",\"psk\":\"$PSK\"}" | keymaker --json --ssid StMarys-Devices --security wpa3
 unset PSK
 ```
 
@@ -188,9 +188,9 @@ that every code has text with no unfilled placeholder.
 |---|---|
 | `not_found` | not advertising; it accepts setup for 15 minutes after power-on, or after its administrator runs `keymaker-compute open-window` (there is no setup button, R4) |
 | `busy` | being set up by someone else |
-| `auth_failed` | wrong setup code, N tries left |
+| `auth_failed` | wrong setup code; tries left only if the compute reports them (normally `keymaker` detects the wrong code first and disconnects) |
 | `locked_out` | too many wrong codes; a new try in M minutes |
-| `wrong_device` / `not_genuine` | not the compute on the label / could not prove it is genuine: report it |
+| `wrong_device` / `not_genuine` | not the compute on the setup card / could not prove it is genuine: report it |
 | `wrong_password`, `network_not_found`, `no_ip`, `timeout`, `unsupported_security`, `invalid_credentials` | the Wi-Fi outcome, naming the SSID |
 | `rolled_back` / `unconfirmed` | the confirmation did not arrive in time (PROTOCOL §7.4) |
 | `connect_failed`, `link_lost`, `protocol`, `version`, `cancelled` | radio and protocol trouble |
@@ -237,7 +237,7 @@ handover sheet. A receipt holds no secret.
 * **Private addresses** (PROTOCOL §2.5, "configurators SHOULD use resolvable
   private addresses") are a setting of the technician's bluetoothd, not of a
   program: set `Privacy = device` in `/etc/bluetooth/main.conf` on technician
-  machines. The `keymaker` package does not change the system's Bluetooth
+  machines (`GUIDE.md` §3). The `keymaker` package does not change the system's Bluetooth
   configuration, unlike `teton-compute` on a dedicated compute.
 * That the link used LE Secure Connections (PROTOCOL §15) is visible only to
   root (the kernel's management interface); the `btmon` evidence shows it
