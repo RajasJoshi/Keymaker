@@ -193,7 +193,8 @@ that every code has text with no unfilled placeholder.
 | `wrong_device` / `not_genuine` | not the compute on the setup card / could not prove it is genuine: report it |
 | `wrong_password`, `network_not_found`, `no_ip`, `timeout`, `unsupported_security`, `invalid_credentials` | the Wi-Fi outcome, naming the SSID |
 | `rolled_back` / `unconfirmed` | the confirmation did not arrive in time (PROTOCOL §7.4) |
-| `connect_failed`, `link_lost`, `protocol`, `version`, `cancelled` | radio and protocol trouble |
+| `link_lost` | the connection was lost; the compute also closes it after 2 minutes without activity (for example while a password prompt waits): try again |
+| `connect_failed`, `protocol`, `version`, `cancelled` | radio and protocol trouble |
 
 **Receipts.** Every success writes `<receipts>/<ID>-<unix time>.json`
 (`…-2.json` and so on when that second already has one; never overwriting a

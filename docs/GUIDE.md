@@ -164,7 +164,8 @@ Every failure is reported in plain language with what to do; the full list
 is in `docs/CONFIGURATOR.md` §4. The common ones: *not advertising* (the
 setup window closed: power-cycle or `open-window`), *wrong setup code*
 (check the card; five tries, then a lockout of 30 s doubling to 1 hour),
-*password rejected* (try again in the same session).
+*password rejected* (try again in the same session), *connection lost* (also
+after 2 minutes without activity, so have the Wi-Fi password ready).
 
 > **Pairing fails or is slow on a desktop image?** The desktop's audio software
 > (PipeWire) can offer Bluetooth MIDI and interfere with pairing. Prefer

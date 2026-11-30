@@ -28,7 +28,9 @@ constexpr std::array kEntries{
     Entry{.code = "not_genuine",
           .text = "Teton-{id} could not prove it is a genuine Teton compute. Do not use it, and report it."},
     Entry{.code = "version", .text = "Teton-{id} uses a different protocol version. Update keymaker."},
-    Entry{.code = "link_lost", .text = "The Bluetooth connection to Teton-{id} was lost. Move closer and try again."},
+    Entry{.code = "link_lost",
+          .text = "The Bluetooth connection to Teton-{id} was lost. It closes after 2 minutes without activity. Try "
+                  "again, and move closer if it keeps happening."},
     Entry{.code = "protocol",
           .text = "Teton-{id} answered something unexpected. Try again; if it happens again, report it."},
     Entry{.code = "network_not_found", .text = "Teton-{id} cannot see \"{ssid}\" from where it is mounted."},
