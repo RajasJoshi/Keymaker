@@ -34,6 +34,15 @@ install(PROGRAMS ${C}/keymaker-desktop DESTINATION share/keymaker COMPONENT conf
 install(FILES ${C}/keymaker.svg DESTINATION share/icons/hicolor/scalable/apps COMPONENT configurator)
 set(components configurator)
 
+# ---------------------------------------------------------------- keymaker-demo-factory (DEMO only)
+# The demo CA's private key, so `keymaker factory personalize` works straight
+# after install in the lab (owner's decision 2026-11-30, RELEASE.md §2.1). The
+# key is public in demo/pki/ anyway; a production factory key never leaves its
+# HSM, and the keymaker package itself never carries it. Not built for Arch.
+install(FILES ${PROJECT_SOURCE_DIR}/demo/pki/teton-demo-root-ca.key DESTINATION share/keymaker/demo-factory
+        PERMISSIONS OWNER_READ OWNER_WRITE GROUP_READ WORLD_READ COMPONENT demofactory)
+list(APPEND components demofactory)
+
 # ---------------------------------------------------------------- teton-compute
 if(TARGET keymaker-compute)
   set(G ${CMAKE_CURRENT_SOURCE_DIR}/compute)
@@ -127,4 +136,12 @@ set(CPACK_DEBIAN_CONFIGURATOR_DESCRIPTION
     " `keymaker factory personalize` for new compute identities, keymaker-gui\n"
     " (a GTK 4 technician GUI over the JSON mode) and desktop menu entries.\n"
     " Also ships keymaker-provision, the Python hardware-test client.")
+set(CPACK_DEBIAN_DEMOFACTORY_PACKAGE_NAME keymaker-demo-factory)
+set(CPACK_DEBIAN_DEMOFACTORY_PACKAGE_DEPENDS "keymaker")
+set(CPACK_DEBIAN_DEMOFACTORY_DESCRIPTION
+    "Keymaker DEMO factory key: the public demo CA private key (lab only)\n"
+    " Installs /usr/share/keymaker/demo-factory/teton-demo-root-ca.key, the private\n"
+    " key of the public Keymaker demo CA, so keymaker factory personalize can sign\n"
+    " compute identities in a lab. Anyone can mint demo certificates with it: never\n"
+    " install it where real devices are provisioned.")
 include(CPack)

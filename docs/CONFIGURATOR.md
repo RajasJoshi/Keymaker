@@ -256,6 +256,10 @@ station$ keymaker factory personalize --ca-cert ca.crt --ca-key ca.key --csr 7C2
 station$ keymaker factory personalize --ca-cert ca.crt --ca-key ca.key --counter ids.txt --out identities/
 ```
 
+In the demo, `keymaker-demo-factory` installs the demo CA key, so the station
+command is `--ca-cert /usr/share/keymaker/teton-demo-root-ca.crt --ca-key
+/usr/share/keymaker/demo-factory/teton-demo-root-ca.key` (RELEASE.md §2.1).
+
 `--csr` checks the request's own signature (proof that the compute holds the
 key), that the key is P-256 and that its subject names a valid device ID, and
 never sees a private key (PROVISIONING §1.1). For each compute it writes

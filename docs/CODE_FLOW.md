@@ -706,7 +706,7 @@ flowchart LR
     TAG(["owner pushes vX.Y.Z"]) --> V{"tag = v + CMake version<br/>= PKGBUILD pkgver?"}
     V -- no --> STOP[/"release stops"/]
     V -- yes --> CI["ci.yml (reusable):<br/>full safety gate"]
-    CI --> DEB["8 x .deb + SBOM<br/>(Ubuntu 24.04, Debian 13; amd64, arm64)"]
+    CI --> DEB["12 x .deb + SBOM<br/>(Ubuntu 24.04, Debian 13; amd64, arm64)"]
     CI --> ARCH["Arch package + SBOM<br/>(makepkg, all tests)"]
     DEB --> PUB["publish: count files, SHA256SUMS,<br/>Sigstore build provenance"]
     ARCH --> PUB

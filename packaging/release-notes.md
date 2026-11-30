@@ -8,6 +8,7 @@ Keymaker @TAG@: secure offline BLE Wi-Fi provisioning for Teton computes (**DEMO
 | Compute (PC) | Ubuntu 24.04 | `teton-compute_*~ubuntu24.04_amd64.deb` |
 | Provisioning device (Pi) | Raspberry Pi OS 13 / Debian 13 | `keymaker_*~debian13_arm64.deb` |
 | Provisioning device (laptop) | Ubuntu 24.04 | `keymaker_*~ubuntu24.04_amd64.deb` |
+| Demo factory station only | Debian 13 / Ubuntu 24.04 | `keymaker-demo-factory_*.deb`: the public **demo** CA key, for `keymaker factory personalize` in a lab |
 | Provisioning device (laptop) | Arch Linux | `keymaker-*-x86_64.pkg.tar.zst` |
 
 Every `.deb` also exists for the other architecture. Each `.spdx.json` is
@@ -28,6 +29,7 @@ workflow from the tagged commit (docs/RELEASE.md §3).
 ```bash
 sudo apt install ./teton-compute_<version>~debian13_arm64.deb   # on the compute
 sudo apt install ./keymaker_<version>~debian13_arm64.deb        # on the provisioning device
+sudo apt install ./keymaker-demo-factory_<version>~debian13_arm64.deb   # demo factory station only
 sudo pacman -U ./keymaker-<version>-1-x86_64.pkg.tar.zst         # provisioning device on Arch Linux
 ```
 

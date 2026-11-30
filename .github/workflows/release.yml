@@ -74,8 +74,8 @@ jobs:
           debs=$(find . -maxdepth 1 -name '*.deb' | wc -l)
           archs=$(find . -maxdepth 1 -name '*.pkg.tar.zst' | wc -l)
           sboms=$(find . -maxdepth 1 -name '*.spdx.json' | wc -l)
-          if [ "$debs" -ne 8 ] || [ "$archs" -ne 1 ] || [ "$sboms" -ne 9 ]; then
-            echo "::error::expected 8 .deb, 1 Arch package and 9 SBOMs, found $debs, $archs and $sboms"
+          if [ "$debs" -ne 12 ] || [ "$archs" -ne 1 ] || [ "$sboms" -ne 13 ]; then
+            echo "::error::expected 12 .deb, 1 Arch package and 13 SBOMs, found $debs, $archs and $sboms"
             exit 1
           fi
           sha256sum -- *.deb *.pkg.tar.zst *.spdx.json > SHA256SUMS

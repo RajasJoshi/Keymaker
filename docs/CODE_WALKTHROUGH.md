@@ -1871,8 +1871,8 @@ Full design: `docs/CONFIGURATOR.md` §10 (GUI) and `docs/RELEASE.md`
   a batch action), the icon, `keymaker-provision` and the demo CA.
 * **Releases** (`.github/workflows/release.yml`): the `version` job accepts
   only a `vX.Y.Z` tag equal to the CMake version and the `PKGBUILD` `pkgver`;
-  `ci.yml` runs as a reusable workflow; `publish` counts the files (8 `.deb`,
-  1 Arch, 9 SBOMs), writes `SHA256SUMS` and attests every file with Sigstore
+  `ci.yml` runs as a reusable workflow; `publish` counts the files (12 `.deb`
+  including `keymaker-demo-factory`, 1 Arch, 13 SBOMs), writes `SHA256SUMS` and attests every file with Sigstore
   build provenance. The owner adds the draft-release step (RELEASE.md §1.1).
 * **SBOMs** (`scripts/make-sbom.py`, SPDX 3.0.1 JSON-LD since 2026-11-30: one
   `CreationInfo`, an `SpdxDocument` holding a build `software_Sbom`, `dependsOn`

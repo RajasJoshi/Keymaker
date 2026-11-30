@@ -5,7 +5,7 @@ install one. Owner's decisions, 2026-11-29:
 
 | Topic | Decision |
 |---|---|
-| Packages | Two, one per device: `teton-compute` (the compute) and `keymaker` (the provisioning device), **both built per distribution and architecture**: Ubuntu 24.04 and Debian 13 (Raspberry Pi OS 13), amd64 and arm64. Eight `.deb` files per release |
+| Packages | Two, one per device: `teton-compute` (the compute) and `keymaker` (the provisioning device), **both built per distribution and architecture**: Ubuntu 24.04 and Debian 13 (Raspberry Pi OS 13), amd64 and arm64. Eight `.deb` files per release. Plus, for the demo only, `keymaker-demo-factory` with the demo CA private key (§2.1, owner's decision 2026-11-30): twelve `.deb` files per release |
 | Arch Linux | `keymaker` only (for a technician laptop): `packaging/arch/PKGBUILD`, built locally with `makepkg -si` and by CI (x86_64); attested and released like the `.deb` files (§6). `teton-compute` stays Debian/Ubuntu |
 | GUI | `keymaker-gui` (Python + GTK 4) ships in the `keymaker` package; the menu entry **Keymaker** opens it (§5, CONFIGURATOR §10) |
 | `keymaker-provision` | the Python hardware-test client stays in the `keymaker` package, with its Python dependencies |
@@ -27,7 +27,7 @@ install one. Owner's decisions, 2026-11-29:
    |---|---|
    | `version` | the project version must be `X.Y.Z`, the tag exactly `vX.Y.Z`, and the `PKGBUILD` `pkgver` the same `X.Y.Z`; anything else stops the release |
    | `ci` | the whole of `ci.yml` as a reusable workflow: vectors, format, ASan/UBSan, TSan, release builds with hardening checks, clang-tidy, fuzzing, the eight `.deb` packages and the Arch package, each with its SBOM |
-   | `publish` | downloads the packages and SBOMs (8 `.deb`, 1 Arch, 9 SBOMs, or it stops), writes `SHA256SUMS`, attests every file, and creates the draft release with the notes from `packaging/release-notes.md` |
+   | `publish` | downloads the packages and SBOMs (12 `.deb`, 1 Arch, 13 SBOMs, or it stops), writes `SHA256SUMS`, attests every file, and creates the draft release with the notes from `packaging/release-notes.md` |
 
 4. Open the draft on GitHub, check the files and notes, and press **Publish**.
 
@@ -88,12 +88,34 @@ they are only as strong as the control over that workflow
 | `teton-compute_<ver>~ubuntu24.04_amd64.deb` (and `_arm64`) | a compute on Ubuntu 24.04 |
 | `teton-compute_<ver>~debian13_amd64.deb` (and `_arm64`) | a compute on Debian 13 / Raspberry Pi OS 13 (a Pi 5 is `debian13_arm64`) |
 | `keymaker_<ver>~<distro>_<arch>.deb` | the provisioning device (technician laptop or Pi) |
+| `keymaker-demo-factory_<ver>~<distro>_<arch>.deb` | **demo only**: the demo CA private key, for `keymaker factory personalize` in a lab (§2.1) |
 | `keymaker-<ver>-1-x86_64.pkg.tar.zst` | the provisioning device on an Arch Linux laptop |
 | `<package>.spdx.json` | SPDX 3.0.1 SBOM (JSON-LD, validated in CI with `spdx3-validate`) per package (`scripts/make-sbom.py`): the exact linked and compiled-in library versions and the package's SHA-256 |
 | `SHA256SUMS` | checksums of every package and SBOM |
 
 A Debian 13 package does not run on Ubuntu 24.04 (newer glibc), and the
 other way round is not tested, so pick the file for your distribution.
+
+### 2.1 The demo factory key (`keymaker-demo-factory`)
+
+Owner's decision 2026-11-30: for the demo, the demo CA's private key ships in
+its own package, so the factory step (`keymaker-compute enroll` → `keymaker
+factory personalize --csr`, CONFIGURATOR.md §6) works on a lab machine right
+after install:
+
+| | |
+|---|---|
+| Installs | `/usr/share/keymaker/demo-factory/teton-demo-root-ca.key` (0644), the key of the CA whose certificate `keymaker` ships as `/usr/share/keymaker/teton-demo-root-ca.crt` |
+| Depends on | `keymaker` |
+| Use | `keymaker factory personalize --ca-cert /usr/share/keymaker/teton-demo-root-ca.crt --ca-key /usr/share/keymaker/demo-factory/teton-demo-root-ca.key --csr 7C21E0.csr --out ids/` |
+| Arch Linux | not packaged; use `demo/pki/teton-demo-root-ca.key` from the repository |
+
+**Why a separate package:** the key is public anyway (`demo/pki/`), but with
+it anyone can mint certificates the demo CA trusts. `keymaker` itself never
+carries a CA key (CI checks that), so a technician's device can only sign
+when someone installs this package on purpose. Install it only on the machine
+that plays the factory station, never where real devices are provisioned; a
+production CA key lives in an HSM at the factory (SECURITY_MODEL R6, R18).
 
 ## 3. Checking a download
 
@@ -130,6 +152,8 @@ before installing. A signed apt repository was considered and left out
 sudo apt install ./teton-compute_<ver>~debian13_arm64.deb
 # provisioning device (Pi B or a laptop)
 sudo apt install ./keymaker_<ver>~debian13_arm64.deb
+# demo factory station only (§2.1)
+sudo apt install ./keymaker-demo-factory_<ver>~debian13_arm64.deb
 ```
 
 Installing over an earlier build with the **same** version needs

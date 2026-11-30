@@ -155,7 +155,11 @@ jobs:
         run: cd build/release && cpack -G DEB
       - name: Inspect packages
         run: |
-          ls build/release/teton-compute_*.deb build/release/keymaker_*.deb
+          ls build/release/teton-compute_*.deb build/release/keymaker_*.deb build/release/keymaker-demo-factory_*.deb
+          dpkg-deb --contents build/release/keymaker-demo-factory_*.deb | grep -q './usr/share/keymaker/demo-factory/teton-demo-root-ca.key'
+          if dpkg-deb --contents build/release/keymaker_*.deb | grep -q 'root-ca.key'; then
+            echo "::error::the keymaker package must never carry a CA key"; exit 1
+          fi
           for deb in build/release/*.deb; do dpkg-deb --info "$deb"; dpkg-deb --contents "$deb"; done
           desktop-file-validate packaging/configurator/*.desktop
           dpkg-deb --contents build/release/keymaker_*.deb | grep -q './usr/share/applications/com.example.Keymaker.desktop'
