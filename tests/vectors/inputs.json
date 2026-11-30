@@ -1,0 +1,49 @@
+{
+  "_comment": "Fixed inputs for generate.py. Signatures are created once with --resign (or when missing) and then only verified. spake_x / spake_y are the fixed SPAKE2+ ephemeral scalars; record_ivs are fixed GCM IVs (in production both are random).",
+  "device_id": "3F9A2C",
+  "setup_code": "4821390756",
+  "ca_cert": "demo/pki/teton-demo-root-ca.crt",
+  "device_cert": "tests/vectors/vector-device.crt",
+  "device_key": "tests/vectors/vector-device.key",
+  "spake_x": "8fc1a2ea7e0668659f36c5e87211d2d7b29f95d6b3e94334f98ca62896be00be",
+  "spake_y": "68fea81ce6fc4b45996e7f483f721f220fbf08e22d97b0a2a5bbaa9410524596",
+  "set_wifi": {
+    "t": "set_wifi",
+    "ssid": "StMarys-Devices",
+    "psk": "Wing4-Clinical!",
+    "security": "wpa2",
+    "hidden": false,
+    "country": "US"
+  },
+  "result_body": {
+    "ok": true,
+    "device_id": "3F9A2C",
+    "ssid": "StMarys-Devices",
+    "ip": "192.168.50.23",
+    "gateway": "192.168.50.1",
+    "gateway_reachable": true,
+    "boot_id": "6f1c2a9e-0b7d-4a51-9c3e-2d8f4b7a1e60",
+    "uptime_s": 1234
+  },
+  "site_profile": {
+    "passphrase": "correct horse battery staple",
+    "iterations": 600000,
+    "salt": "574e70c55497e3751b5b7f5ba96d8975",
+    "nonce": "9504bfb90f864f99a9a978e4",
+    "profile": {
+      "v": 1,
+      "name": "St Marys Wing 4",
+      "ssid": "StMarys-Devices",
+      "security": "wpa2",
+      "psk": "Wing4-Clinical!",
+      "hidden": false,
+      "country": "US"
+    }
+  },
+  "record_ivs": {
+    "c2d_1": "a1a2a3a4a5a6a7a8a9aaabac",
+    "d2c_1": "b1b2b3b4b5b6b7b8b9babbbc"
+  },
+  "device_auth_sig": "MEUCIDyvxw9ZfeGhmH2wHbvYstbugBqewgDHXcH6i7zmL8SgAiEA18SffTMkW4eryxJcYvUXz3MBtbR1cu3VijxvMzQo7k4=",
+  "result_sig": "MEUCIQDBCcuAWcN81BfYilnPTXhCKu58qR9YcLuNcdRFTYFxpAIgZPQFeJV15SclCgUmOshM3/OXeS97HPMmT/OYLk0/68E="
+}

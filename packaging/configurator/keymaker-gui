@@ -1,0 +1,5 @@
+#!/bin/sh
+# keymaker-gui: the technician GUI (docs/CONFIGURATOR.md §9), a GTK 4 front end
+# over `keymaker --json`. -I (isolated): ignore PYTHON* variables, user
+# site-packages and the current directory.
+exec /usr/bin/python3 -I /usr/share/keymaker/keymaker_gui.py "$@"

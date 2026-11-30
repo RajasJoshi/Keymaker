@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    systemd-sysusers keymaker-compute.conf
+    # DEMO: one common identity for every compute (Teton-3F9A2C, setup code
+    # 48213-90756). Installed only when the compute has no identity yet, so a
+    # factory identity is never overwritten. Production computes get a unique
+    # identity from the factory and do not ship this (docs/COMPUTE.md §13).
+    id=/var/lib/keymaker/identity
+    demo=/usr/share/teton-compute/demo-identity
+    if [ ! -e "$id/device-id" ] && [ ! -e "$id/device.key" ]; then
+        install -d -m 0700 -o keymaker -g keymaker /var/lib/keymaker "$id"
+        for f in device-id device.crt device.key verifier.json; do
+            install -m 0600 -o keymaker -g keymaker "$demo/$f" "$id/$f"
+        done
+        echo "teton-compute: installed the DEMO identity Teton-3F9A2C (setup code 48213-90756)"
+    fi
+    systemctl daemon-reload || true
+    # Load our D-Bus policy before the agent starts. dpkg runs the dbus
+    # package's reload trigger only after this script, and without the policy
+    # the agent may not own com.example.Keymaker1 (it then exits and systemd
+    # retries, but a fresh install should work first time).
+    systemctl reload dbus.service 2>/dev/null || true
+    # Restart bluetoothd so our settings (LE only, Secure Connections on, no MIDI
+    # plugin) apply now. SecureConnections itself only changes on a fresh adapter,
+    # i.e. after the next reboot (COMPUTE.md §4.2).
+    systemctl try-restart bluetooth.service || true
+    systemctl enable keymaker-compute.service || true
+    # Starts only once an identity is installed (ConditionPathExists).
+    systemctl restart keymaker-compute.service || true
+fi

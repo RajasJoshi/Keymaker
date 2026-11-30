@@ -1,0 +1,7 @@
+#!/bin/sh
+# keymaker-provision: the Python test configurator, installed by the keymaker
+# package: a second, independent implementation used to test computes.
+# -I (isolated): ignore PYTHON* variables, user site-packages and the current
+# directory. provision.py puts its own directory, which holds the Python
+# reference it imports, on the path itself.
+exec /usr/bin/python3 -I /usr/share/keymaker/provision.py "$@"

@@ -1,0 +1,9 @@
+#!/bin/sh
+# Terminal launcher for the keymaker wizard (docs/RELEASE.md §5). One compute by
+# default; the menu's "Several computes (batch)" action passes --loop. The
+# window stays open at the end so the technician can read the result.
+keymaker "$@"
+status=$?
+printf '\nPress Enter to close this window. '
+read -r _ || true
+exit "$status"

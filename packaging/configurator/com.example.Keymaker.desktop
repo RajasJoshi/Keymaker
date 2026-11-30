@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Keymaker
+GenericName=Teton compute Wi-Fi setup
+Comment=Give Teton computes their Wi-Fi network over Bluetooth
+Exec=keymaker-gui
+Icon=keymaker
+Terminal=false
+StartupNotify=true
+Categories=Network;
+Keywords=Teton;WiFi;Wi-Fi;Bluetooth;provisioning;compute;
+Actions=batch;
+
+[Desktop Action batch]
+Name=Several computes (batch)
+Exec=keymaker-gui --batch
