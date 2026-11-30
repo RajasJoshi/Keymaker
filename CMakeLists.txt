@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(keymaker VERSION 0.2.0 DESCRIPTION "Secure offline BLE Wi-Fi provisioning for Teton gateways" LANGUAGES CXX)
+project(keymaker VERSION 0.2.1 DESCRIPTION "Secure offline BLE Wi-Fi provisioning for Teton gateways" LANGUAGES CXX)
 
 # ----------------------------------------------------------------------------
 # Toolchain policy: LLVM/Clang >= 19, C++23, no compiler extensions.

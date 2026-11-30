@@ -87,4 +87,11 @@ jobs:
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: sed -e "s|@TAG@|$TAG|g" -e "s|@REPO@|$REPO|g" packaging/release-notes.md > notes.md
-      # OWNER: add the "Draft release" step here (see docs/RELEASE.md §1.1).
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --draft --verify-tag --title "Keymaker $TAG" --notes-file notes.md \
+            dist/*.deb dist/*.pkg.tar.zst dist/*.spdx.json dist/SHA256SUMS

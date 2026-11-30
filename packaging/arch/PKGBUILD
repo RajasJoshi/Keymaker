@@ -5,7 +5,7 @@
 # CI builds it in an archlinux container and the release attests it. The
 # gateway package (teton-gateway) stays Debian/Ubuntu only.
 pkgname=keymaker
-pkgver=0.2.0  # must equal project(keymaker VERSION …) in CMakeLists.txt; CI checks
+pkgver=0.2.1  # must equal project(keymaker VERSION …) in CMakeLists.txt; CI checks
 pkgrel=1
 pkgdesc="Keymaker provisioning device: Wi-Fi setup for Teton gateways over BLE (DEMO)"
 arch=(x86_64 aarch64)
