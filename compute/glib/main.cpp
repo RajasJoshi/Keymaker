@@ -353,6 +353,15 @@ int run_client(ClientCmd cmd) {
         nullptr, G_DBUS_CALL_FLAGS_NONE, 10'000, nullptr, &raw));
     const ErrorPtr err(raw);
     if (!reply) {
+        // The D-Bus policy (COMPUTE.md §8) lets only root and the keymaker /
+        // keymaker-admin groups in: say so instead of the raw bus error.
+        if (err && g_error_matches(err.get(), G_DBUS_ERROR, G_DBUS_ERROR_ACCESS_DENIED) != FALSE) {
+            print_line(stderr, status ? "keymaker-compute: not allowed: run it with sudo, or add your user to the "
+                                        "keymaker or keymaker-admin group (then log in again)"
+                                      : "keymaker-compute: not allowed: run it with sudo, or add your user to the "
+                                        "keymaker-admin group (then log in again)");
+            return 1;
+        }
         print_line(stderr, "keymaker-compute: " + message(err.get()));
         return 1;
     }

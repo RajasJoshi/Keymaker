@@ -499,7 +499,7 @@ trigger only after `postinst`; the first Pi install hit exactly that race.
 | Command | Does |
 |---|---|
 | `keymaker-compute run` | the daemon (started by systemd) |
-| `keymaker-compute status` | prints the state through the D-Bus service |
+| `keymaker-compute status` | prints the state through the D-Bus service; needs root or the `keymaker` or `keymaker-admin` group (`sudo usermod -aG keymaker-admin pi`, then log in again). Anyone else gets "not allowed" |
 | `keymaker-compute reset` | calls `Reset()`; needs root or `keymaker-admin` |
 | `keymaker-compute open-window` | calls `OpenSetupWindow()`: opens the setup window of an unprovisioned compute; needs root or `keymaker-admin` |
 | `keymaker-compute enroll --device-id ID [--key-uri URI] [--out FILE]` | R18: makes this compute's key (a new file key, or the given TPM / token key), writes `device-id` and `device.key` or `device.key.uri`, prints the certificate request for `keymaker factory personalize --csr`; refuses if an identity exists |
