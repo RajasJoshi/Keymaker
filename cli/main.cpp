@@ -36,6 +36,7 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <pwd.h>
 #include <span>
 #include <sstream>
 #include <string>
@@ -121,13 +122,39 @@ std::string_view signal_word(std::uint8_t signal) {
     return signal >= 40 ? "fair" : "weak";
 }
 
-fs::path default_receipts_dir() {
-    const char* data = std::getenv("XDG_DATA_HOME"); // NOLINT(concurrency-mt-unsafe): read once, single thread
-    const char* home = std::getenv("HOME");          // NOLINT(concurrency-mt-unsafe)
-    if (data != nullptr && *data != '\0') {
-        return fs::path(data) / "keymaker" / "receipts";
+/// A directory named by the environment or the password database, used only
+/// when it is an absolute path with no ".." component (the XDG Base Directory
+/// spec: a relative value is invalid and must be ignored). Normalised.
+std::optional<fs::path> absolute_dir(const char* value) {
+    if (value == nullptr || *value == '\0') {
+        return std::nullopt;
     }
-    return fs::path(home != nullptr ? home : ".") / ".local" / "share" / "keymaker" / "receipts";
+    const fs::path p(value);
+    if (!p.is_absolute() || std::ranges::any_of(p, [](const fs::path& part) { return part == ".."; })) {
+        return std::nullopt;
+    }
+    return p.lexically_normal();
+}
+
+/// The user's home directory from the password database, not $HOME.
+fs::path home_dir() {
+    std::array<char, 4096> buf{};
+    passwd pw{};
+    passwd* found = nullptr;
+    if (::getpwuid_r(::getuid(), &pw, buf.data(), buf.size(), &found) == 0 && found != nullptr) {
+        if (auto dir = absolute_dir(found->pw_dir)) {
+            return *dir;
+        }
+    }
+    return "."; // no home: receipts go below the working directory
+}
+
+/// $XDG_DATA_HOME/keymaker/receipts, else ~/.local/share/keymaker/receipts.
+fs::path default_receipts_dir() {
+    if (auto data = absolute_dir(std::getenv("XDG_DATA_HOME"))) { // NOLINT(concurrency-mt-unsafe): read once
+        return *data / "keymaker" / "receipts";
+    }
+    return home_dir() / ".local" / "share" / "keymaker" / "receipts";
 }
 
 fs::path default_ca() {

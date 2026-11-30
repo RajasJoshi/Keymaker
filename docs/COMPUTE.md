@@ -336,6 +336,11 @@ team (SECURITY_MODEL G14):
 | `/run/keymaker/state.json` | `keymaker:keymaker`, 0640 | status for the compute application (ARCHITECTURE §3.2) | agent |
 | `/etc/keymaker/compute.conf` | root, 0644 | retry window, setup window, adapter and Wi-Fi interface names | administrator |
 
+The state and runtime directories come from systemd (`StateDirectory=`,
+`RuntimeDirectory=`, as `STATE_DIRECTORY` / `RUNTIME_DIRECTORY`); the agent uses
+them only when they are absolute paths without `..`, else `/var/lib/keymaker`
+and `/run/keymaker` (and logs `config_error`).
+
 * **Atomic, durable writes:** write `name.tmp`, `fsync`, `rename`, `fsync` the
   directory. The attempt counter is saved this way before M3 goes out
   (PROTOCOL §6).

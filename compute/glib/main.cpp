@@ -17,6 +17,7 @@
 #include "regdomain.hpp"
 #include "status.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <ctime>
@@ -64,9 +65,20 @@ std::map<std::string, std::string> read_config(const fs::path& path) {
     return out;
 }
 
+/// A directory systemd passes (StateDirectory=, RuntimeDirectory=), used only
+/// when it is an absolute path with no ".." component; otherwise the fixed
+/// default. Normalised.
 fs::path env_dir(const char* var, const char* fallback) {
     const char* v = std::getenv(var); // NOLINT(concurrency-mt-unsafe): read once at start, single-threaded
-    return {v != nullptr && *v != '\0' ? v : fallback};
+    if (v == nullptr || *v == '\0') {
+        return fallback;
+    }
+    const fs::path p(v);
+    if (!p.is_absolute() || std::ranges::any_of(p, [](const fs::path& part) { return part == ".."; })) {
+        log("config_error", std::string(var) + " is not an absolute path; using " + fallback);
+        return fallback;
+    }
+    return p.lexically_normal();
 }
 
 std::string boot_id() {

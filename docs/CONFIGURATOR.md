@@ -51,7 +51,7 @@ Scan the setup card, or type ID and code (3F9A2C 12345-67890):
 |---|---|
 | `--json` | JSON mode (§3) |
 | `--ssid SSID`, `--security wpa2\|wpa3\|wpa2/wpa3\|open`, `--country CC`, `--hidden` | the network, if known in advance; otherwise chosen from what the compute sees |
-| `--receipts DIR` | where receipts go (default `$XDG_DATA_HOME/keymaker/receipts`, else `~/.local/share/keymaker/receipts`) |
+| `--receipts DIR` | where receipts go (default `$XDG_DATA_HOME/keymaker/receipts` when that is an absolute path without `..`, as the XDG Base Directory spec requires, else `~/.local/share/keymaker/receipts` with the home directory from the password database, not `$HOME`) |
 | `--ca FILE` | trust anchor (default the installed demo CA) |
 | `--adapter hciN` | Bluetooth adapter (default the first) |
 | `--sim PORT` | use simulated computes on these localhost ports instead of Bluetooth (tests, demos) |
