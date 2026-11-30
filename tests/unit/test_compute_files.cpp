@@ -50,6 +50,42 @@ TEST(ComputeFiles, AtomicWriteReplacesTheFileWithExactModeAndNoLeftovers) {
     EXPECT_FALSE(compute::read_file(d.path / "absent").value().has_value()) << "missing is not an error";
 }
 
+TEST(ComputeFiles, AtomicWriteNeverWritesThroughAnExistingTemporaryFile) {
+    // Someone who can write to the target's directory may have put NAME.tmp
+    // there first. Its inode must never become the result, nor be written to.
+    TempDir d;
+    const fs::path p = d.path / "request.csr";
+    const fs::path tmp = d.path / "request.csr.tmp";
+    const fs::path other = d.path / "other";
+    put(other, "untouched");
+
+    // A hard link to another file, which also stands for a planted file whose
+    // owner keeps it open: same inode, so writes would reach it.
+    fs::create_hard_link(other, tmp);
+    put(p, "by hard link");
+    EXPECT_EQ(as_chars(compute::read_file(p).value().value()), "by hard link");
+    EXPECT_EQ(as_chars(compute::read_file(other).value().value()), "untouched");
+    EXPECT_FALSE(fs::equivalent(p, other)) << "the result must be a new file";
+
+    // A symbolic link is removed, not followed.
+    fs::create_symlink(other, tmp);
+    put(p, "by symlink");
+    EXPECT_EQ(as_chars(compute::read_file(p).value().value()), "by symlink");
+    EXPECT_FALSE(fs::is_symlink(p));
+    EXPECT_EQ(as_chars(compute::read_file(other).value().value()), "untouched");
+
+    // Left over from a crash: replaced, so a write never gets stuck.
+    put(tmp, "half written");
+    put(p, "after a crash");
+    EXPECT_EQ(as_chars(compute::read_file(p).value().value()), "after a crash");
+    EXPECT_FALSE(fs::exists(tmp));
+
+    // Something that cannot be removed: refused, and the old content stays.
+    fs::create_directory(tmp);
+    EXPECT_FALSE(atomic_write(p, as_bytes("refused")).has_value());
+    EXPECT_EQ(as_chars(compute::read_file(p).value().value()), "after a crash");
+}
+
 TEST(ComputeFiles, AttemptCounterRoundTripsAndFailsClosedWhenDamaged) {
     TempDir d;
     FileAttemptStore store(d.path / "attempts.json");

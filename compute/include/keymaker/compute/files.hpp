@@ -14,9 +14,10 @@
 
 namespace keymaker::compute {
 
-/// Replace `path` atomically and durably: write `path.tmp` (mode `mode`),
-/// fsync it, rename it over `path`, fsync the directory. A crash at any point
-/// leaves either the old or the new content, never a mix.
+/// Replace `path` atomically and durably: write a new `path.tmp` (mode `mode`;
+/// an existing one is removed, never written to), fsync it, rename it over
+/// `path`, fsync the directory. A crash at any point leaves either the old or
+/// the new content, never a mix.
 keymaker::Status atomic_write(const std::filesystem::path& path, ByteView data, unsigned mode = 0600);
 
 /// Read a whole (small) file. nullopt if it does not exist. At most `max_size` bytes.

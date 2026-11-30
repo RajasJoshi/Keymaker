@@ -214,7 +214,7 @@ git ls-files '*.cpp' '*.hpp' | xargs clang-format-19 --dry-run --Werror
 grep -c -e Wing4-Clinical -e 4821390756 build/release/tests/air-capture-*.txt   # every line ends in :0
 ```
 
-`ctest --preset release` runs 126 entries:
+`ctest --preset release` runs 127 entries:
 
 | Group | What it proves |
 |---|---|

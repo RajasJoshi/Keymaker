@@ -348,8 +348,8 @@ The state and runtime directories come from systemd (`StateDirectory=`,
 them only when they are absolute paths without `..`, else `/var/lib/keymaker`
 and `/run/keymaker` (and logs `config_error`).
 
-* **Atomic, durable writes:** write `name.tmp`, `fsync`, `rename`, `fsync` the
-  directory. The attempt counter is saved this way before M3 goes out
+* **Atomic, durable writes:** write a new `name.tmp` (an existing one is removed,
+  never written to: `O_EXCL`), `fsync`, `rename`, `fsync` the directory. The attempt counter is saved this way before M3 goes out
   (PROTOCOL §6).
 * **Fail closed on a damaged counter file.** `AttemptStore::load()` returns
   `Result<AttemptState>`; `DeviceSession` treats a load error exactly like a
@@ -532,7 +532,7 @@ reason, the result `reason`, attempt counter changes, lockouts.
 | Level | What | Where |
 |---|---|---|
 | Agent core | `tests/unit/test_compute.cpp` (26 tests): lifecycle, one-session rule (second central refused without a notification), timers, overlapping requests, Wi-Fi timeout, offline and back, reset keeps the attempt counter, damaged state file; commit only on `finish`, rollback after the fail-safe and after a reboot, reconnect with `get_result` then `finish`, `finish` without a fetched result does not commit, `no_result`, a new `set_wifi` replaces the pending connection, the setup window closes after 15 minutes, a session is not cut short, `OpenSetupWindow` only while unprovisioned, a pending result keeps the window open; driven by a real `ConfiguratorSession` through real chunking, with BlueZ and NetworkManager played by the test | CI, every sanitizer preset |
-| Files | `tests/unit/test_compute_files.cpp` (8 tests, including a key loaded through an OpenSSL store URI): atomic writes and modes, damaged and missing counter / state files fail closed, identity loading, key readable by others refused | CI, every sanitizer preset |
+| Files | `tests/unit/test_compute_files.cpp` (9 tests, including a key loaded through an OpenSSL store URI): atomic writes and modes, damaged and missing counter / state files fail closed, identity loading, key readable by others refused | CI, every sanitizer preset |
 | Core | `CorrectCodeIsRefusedWhenTheAttemptCounterCannotBeRead` | CI |
 | Status service | `tests/unit/test_status_service.cpp` (2 tests) on a private bus under `dbus-run-session`: properties (including `SetupWindowOpen`), state file mode, `Reset()` and `OpenSetupWindow()` refused for a normal user and allowed for root | CI (not under TSan: GDBus's worker thread is in uninstrumented GLib) |
 | Python client vs C++ agent | `Compute.PythonConfiguratorOverSim`: `tests/hw/provision.py` (the Python test client, on the Python reference) provisions the real agent in `tests/sim/sim_compute.cpp` over the simulated link: handshake, scan, wrong then right password, signed results verified, bye, provisioned | CI, every preset with python3-cryptography |

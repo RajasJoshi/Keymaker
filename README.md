@@ -191,7 +191,7 @@ Arch: [`docs/GUIDE.md`](docs/GUIDE.md) §2.
 ## Test gate
 
 `docs/GUIDE.md` §6 has the full check that CI runs on every change:
-reference vectors, ASan/UBSan, TSan and release builds with all 126 tests,
+reference vectors, ASan/UBSan, TSan and release builds with all 127 tests,
 the hardening check, clang-tidy, the fuzzers, clang-format, and the
 air-capture check that neither the Wi-Fi password nor the setup code ever
 crosses the simulated air.

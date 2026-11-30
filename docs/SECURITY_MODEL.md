@@ -640,7 +640,7 @@ accepted with monitoring.
 | Independent reference implementation | a separate Python implementation (own P-256 arithmetic, checked against the RFC 9383 vector) produces the same bytes as the C++ for every derivation and message; the Python hardware client provisions the real C++ agent | `tests/vectors/`, `Vectors.*`, `Spake2Plus.Rfc9383TestVector`, `Compute.PythonConfiguratorOverSim` |
 | Attack tests | one test per attack in section 6 | `tests/unit/test_session.cpp`, `test_spake2plus.cpp`, `test_compute*.cpp`, `test_receipts.cpp` |
 | End-to-end | full provisioning over sockets at MTU 23, air capture searched for secrets, a fake compute receives only M1; the CLI (wizard, JSON mode, `--loop`, receipts, CSV) and the GUI's driver against the real keymaker and compute agent | `test_e2e.cpp`, `Cli.EndToEnd`, `Gui.Driver`, CI air-capture check |
-| Test count | 122 GoogleTest tests, 2 on a private D-Bus, 3 Python end-to-end harnesses (126 ctest entries) | `ctest --preset release` |
+| Test count | 123 GoogleTest tests, 2 on a private D-Bus, 3 Python end-to-end harnesses (127 ctest entries) | `ctest --preset release` |
 | Fuzzing | 9 libFuzzer targets, including two that get past the encryption and fuzz the parsers behind it, and one for receipts | `fuzz/`, CI 60 s per target |
 | Sanitizers | AddressSanitizer, UndefinedBehaviorSanitizer, ThreadSanitizer on every test | CMake presets, CI |
 | Static analysis | clang-tidy with every enabled check an error; Clang Safe Buffers; CodeQL security-extended on C/C++, Python and workflows | `.clang-tidy`, `cmake/KeymakerSafety.cmake`, `.github/workflows/codeql.yml` |

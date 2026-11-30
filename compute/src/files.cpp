@@ -198,14 +198,23 @@ std::string_view trim(std::string_view s) noexcept {
 keymaker::Status atomic_write(const std::filesystem::path& path, ByteView data, unsigned mode) {
     std::filesystem::path tmp = path;
     tmp += ".tmp";
+    // Never write into a file that is already there: it may be a leftover from
+    // a crash, or planted (a hard link, or a file its owner keeps open) by
+    // someone who can write to this directory. Remove it, then insist on a new
+    // one: if another appears in between, O_EXCL fails and nothing is written.
+    if (::unlink(tmp.c_str()) != 0 && errno != ENOENT) {
+        return fail(ErrorKind::Io, errno_text("remove", tmp));
+    }
     FileDesc fd(
-        open_file(tmp, O_WRONLY | O_CREAT | O_TRUNC, mode)); // NOLINT(bugprone-signed-bitwise,hicpp-signed-bitwise)
+        open_file(tmp, O_WRONLY | O_CREAT | O_EXCL, mode)); // NOLINT(bugprone-signed-bitwise,hicpp-signed-bitwise)
     if (!fd.valid()) {
         return fail(ErrorKind::Io, errno_text("create", tmp));
     }
     // The umask may have removed bits; set exactly what was asked.
     if (::fchmod(fd.get(), static_cast<mode_t>(mode)) != 0) {
-        return fail(ErrorKind::Io, errno_text("chmod", tmp));
+        const std::string why = errno_text("chmod", tmp);
+        (void)::unlink(tmp.c_str());
+        return fail(ErrorKind::Io, why);
     }
     if (auto w = write_all(fd.get(), data, tmp); !w) {
         (void)::unlink(tmp.c_str());
