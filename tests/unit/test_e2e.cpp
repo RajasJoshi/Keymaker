@@ -1,4 +1,4 @@
-// Gateway and configurator state machines talking over the simulated BLE link
+// Compute and configurator state machines talking over the simulated BLE link
 // (real sockets, real chunking, two threads), with an air capture of every chunk.
 
 #include "helpers.hpp"
@@ -40,8 +40,8 @@ std::string stream(const std::string& capture, std::string_view dir) {
     return out;
 }
 
-/// A tiny stand-in gateway: serves `sessions` connections; Wi-Fi accepts only kPsk.
-void run_gateway(link::sim::SimPeripheral& p, std::shared_ptr<const device::DeviceIdentity> id, int sessions) {
+/// A tiny stand-in compute: serves `sessions` connections; Wi-Fi accepts only kPsk.
+void run_compute(link::sim::SimPeripheral& p, std::shared_ptr<const device::DeviceIdentity> id, int sessions) {
     device::MemoryAttemptStore store;
     for (int i = 0; i < sessions; ++i) {
         auto conn = p.accept();
@@ -101,7 +101,7 @@ Result<ConfigEvent> next_event(link::sim::SimCentralConn& conn, chunk::Reassembl
     for (;;) {
         auto msg = link::central_recv(conn, r);
         if (!msg || !*msg) {
-            return fail(ErrorKind::Io, "gateway hung up");
+            return fail(ErrorKind::Io, "compute hung up");
         }
         auto ev = cfg.handle(**msg);
         if (!ev) {
@@ -138,7 +138,7 @@ TEST(EndToEnd, ProvisioningOverTheSimulatedLinkLeavesNoPlaintextOnAir) {
     const std::string cap = capture_path("provisioning");
     auto p = link::sim::SimPeripheral::bind(0, "Teton-3F9A2C", 23, link::Capture::create(cap).value()).value();
     const std::uint16_t port = p.port();
-    std::thread gw(run_gateway, std::ref(p), genuine(), 2); // one scan + one session
+    std::thread gw(run_compute, std::ref(p), genuine(), 2); // one scan + one session
 
     const auto found = link::sim::scan({port}, std::chrono::seconds(2));
     ASSERT_EQ(found, (std::vector<link::sim::Discovered>{{"Teton-3F9A2C", port}}));
@@ -185,11 +185,11 @@ TEST(EndToEnd, ProvisioningOverTheSimulatedLinkLeavesNoPlaintextOnAir) {
     EXPECT_NE(c2d.find(R"({"t":"enc","n":1,"iv":)"), std::string::npos);
 }
 
-TEST(EndToEnd, ConfiguratorSendsOnlyHelloToAFakeGateway) {
+TEST(EndToEnd, ConfiguratorSendsOnlyHelloToAFakeCompute) {
     const std::string cap = capture_path("rogue-device");
     auto p = link::sim::SimPeripheral::bind(0, "Teton-3F9A2C", 185, link::Capture::create(cap).value()).value();
     const std::uint16_t port = p.port();
-    std::thread gw(run_gateway, std::ref(p),
+    std::thread gw(run_compute, std::ref(p),
                    identity("3F9A2C", "tests/fixtures/rogue-device.crt", "tests/fixtures/rogue-device.key"), 1);
     {
         auto conn = link::sim::connect(port).value();

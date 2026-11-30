@@ -88,8 +88,8 @@ Result<ConfigEvent> handshake(ConfiguratorSession& cfg, ByteView m1, DeviceSessi
     return cfg.handle(air.carry(reply.at(0)));
 }
 
-/// Act like a gateway whose network accepts only kPsk.
-std::vector<Bytes> gateway_answer(DeviceSession& dev, device::Request& req) {
+/// Act like a compute whose network accepts only kPsk.
+std::vector<Bytes> compute_answer(DeviceSession& dev, device::Request& req) {
     if (std::holds_alternative<device::ScanRequest>(req)) {
         return {dev.reply_networks({Network{std::string(kSsid), 84, Security::Wpa2}}).value()};
     }
@@ -118,7 +118,7 @@ std::vector<ConfigEvent> round_trip(ConfiguratorSession& cfg, const Bytes& req, 
     std::vector<Bytes> answers;
     for (auto& e : dev.handle(air.carry(req), store, kNow)) {
         if (auto* r = std::get_if<device::RequestEvent>(&e)) {
-            for (Bytes& b : gateway_answer(dev, r->request)) {
+            for (Bytes& b : compute_answer(dev, r->request)) {
                 answers.push_back(std::move(b));
             }
         } else if (auto* s = std::get_if<device::SendEvent>(&e)) {
@@ -225,14 +225,14 @@ TEST(Session, WrongSetupCodeIsDetectedByTheConfiguratorAndCounted) {
     DeviceSession dev(genuine());
     const auto r = handshake(cfg, m1, dev, store, kNow, air);
     ASSERT_FALSE(r.has_value());
-    EXPECT_EQ(r.error().kind(), ErrorKind::WrongCode) << "the gateway's confirmV does not match our code";
-    EXPECT_EQ(store.state.failures, 1U) << "counted when the gateway answered, before anything else";
+    EXPECT_EQ(r.error().kind(), ErrorKind::WrongCode) << "the compute's confirmV does not match our code";
+    EXPECT_EQ(store.state.failures, 1U) << "counted when the compute answered, before anything else";
     EXPECT_FALSE(air.contains(R"("t":"confirm")")) << "configurator never sends M4";
     EXPECT_FALSE(air.contains(R"("t":"enc")")) << "no keys, nothing encrypted";
     EXPECT_FALSE(cfg.request_set_wifi(creds(kPsk)).has_value());
 }
 
-TEST(Session, GatewayRejectsAWrongConfirmationAndReportsAttemptsLeft) {
+TEST(Session, ComputeRejectsAWrongConfirmationAndReportsAttemptsLeft) {
     // A configurator that does not know the code can still send *something* as M4.
     MemoryAttemptStore store;
     auto [cfg, m1] = ConfiguratorSession::start(anchor(), label("0000000000"), kNow);
@@ -376,12 +376,15 @@ TEST(Session, CertificateWithAnUnknownCriticalExtensionIsRejected) {
 
 TEST(Session, CopiedCertificateWithoutThePrivateKeyIsRejected) {
     // An attacker replays the genuine certificate but signs with its own key.
-    auto f =
-        first_device_messages(identity("3F9A2C", "tests/vectors/vector-device.crt", "tests/fixtures/rogue-device.key"));
+    auto f = first_device_messages(
+        forged_identity("3F9A2C", "tests/vectors/vector-device.crt", "tests/fixtures/rogue-device.key"));
     EXPECT_TRUE(std::holds_alternative<configurator::Pending>(f.cfg.handle(f.out.at(0)).value()));
     const auto r = f.cfg.handle(f.out.at(1));
     ASSERT_FALSE(r.has_value());
     EXPECT_EQ(r.error().kind(), ErrorKind::BadSignature);
+    // And our own compute refuses to start with such a pair at all.
+    EXPECT_FALSE(device::DeviceIdentity::from_pem("3F9A2C", read_file("tests/vectors/vector-device.crt"),
+                                                  read_file("tests/fixtures/rogue-device.key"), record_for("3F9A2C")));
 }
 
 TEST(Session, RevokedCertificateIsRejected) {
@@ -742,4 +745,11 @@ TEST(Session, JsonDuplicateKeysAndDeepNestingAreRejected) {
     DeviceSession dev2(genuine());
     const std::string deep = R"({"t":"hello","x":[[[[[[[[[[1]]]]]]]]]]})";
     EXPECT_TRUE(closed_with(dev2.handle(as_bytes(deep), store, kNow), "malformed"));
+}
+
+TEST(Session, TheDeviceLabelAloneCannotProvision) {
+    // PROTOCOL §10 (R16): the label on the compute carries only the ID.
+    const auto r = Label::parse("TETON:1;ID=3F9A2C;");
+    ASSERT_FALSE(r.has_value());
+    EXPECT_NE(r.error().message().find("setup card"), std::string::npos);
 }

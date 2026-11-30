@@ -1,4 +1,4 @@
-// The gateway after a real SPAKE2+ handshake. The harness plays an honest
+// The compute after a real SPAKE2+ handshake. The harness plays an honest
 // configurator (SPAKE2+ Prover, key schedule, AES-GCM), then seals each fuzz
 // frame as a valid record, so the fuzzer reaches the request parsers (scan,
 // set_wifi, finish) that a raw fuzzer could never get past the AEAD.

@@ -40,7 +40,7 @@ fortify_units() {
     "$READELF" --debug-dump=info "$1" 2>/dev/null | awk '
         /DW_TAG_compile_unit/ { cu = 1; p = "" }
         cu && /DW_AT_producer/ { p = $0 }
-        cu && /DW_AT_name/ { if ($0 ~ /\/(core|link|gateway)\//) { n++; if (p ~ /_FORTIFY_SOURCE=3/) ok++ } cu = 0 }
+        cu && /DW_AT_name/ { if ($0 ~ /\/(core|link|compute)\//) { n++; if (p ~ /_FORTIFY_SOURCE=3/) ok++ } cu = 0 }
         END { print n + 0, ok + 0 }'
 }
 # A property the linker sets only if every linked object has it, including

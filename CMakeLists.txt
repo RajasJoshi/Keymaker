@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(keymaker VERSION 0.2.1 DESCRIPTION "Secure offline BLE Wi-Fi provisioning for Teton gateways" LANGUAGES CXX)
+project(keymaker VERSION 0.2.1 DESCRIPTION "Secure offline BLE Wi-Fi provisioning for Teton computes" LANGUAGES CXX)
 
 # ----------------------------------------------------------------------------
 # Toolchain policy: LLVM/Clang >= 19, C++23, no compiler extensions.
@@ -30,7 +30,7 @@ find_package(nlohmann_json 3.11 REQUIRED)
 
 add_subdirectory(core)
 add_subdirectory(link)
-add_subdirectory(gateway)
+add_subdirectory(compute)
 add_subdirectory(cli)
 
 if(BUILD_TESTING AND NOT KEYMAKER_FUZZ)

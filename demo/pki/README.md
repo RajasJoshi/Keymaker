@@ -27,7 +27,7 @@ openssl req -x509 -new -key teton-demo-root-ca.key -sha256 -days 7300 \
 
 ## Device certificate profile
 
-Issued by `keymaker-factory personalize` on the gateway (the key is generated on
+Issued by `keymaker-factory personalize` on the compute (the key is generated on
 the device and never leaves it):
 
 | Field | Value |

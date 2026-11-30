@@ -1,5 +1,5 @@
 // The provisioning engine (ARCHITECTURE §2.1): one complete job against one
-// gateway. Scan, connect, pair, handshake, network choice, set_wifi, signed
+// compute. Scan, connect, pair, handshake, network choice, set_wifi, signed
 // result, finish; and when the link drops before `bye`, reconnect and confirm
 // with get_result (PROTOCOL §7.4, §7.6).
 //
@@ -29,8 +29,8 @@ namespace keymaker::cli {
 /// What to do: the label, and as much of the network as is known in advance.
 struct Job {
     Label label;
-    std::optional<std::string> ssid;  // nullopt: ask, from the networks the gateway sees
-    std::optional<Security> security; // nullopt: as the gateway's scan reports it
+    std::optional<std::string> ssid;  // nullopt: ask, from the networks the compute sees
+    std::optional<Security> security; // nullopt: as the compute's scan reports it
     std::optional<std::string> country;
     bool hidden = false;
 };
@@ -54,11 +54,11 @@ struct Found {
     int rssi = 0;
 };
 struct Authenticating {};
-/// The gateway proved it is genuine and holds this label's code.
+/// The compute proved it is genuine and holds this label's code.
 struct Authenticated {
     std::string device_id;
 };
-/// The job's network (given in advance) is in the gateway's scan.
+/// The job's network (given in advance) is in the compute's scan.
 struct NetworkSeen {
     std::string ssid;
     std::uint8_t signal = 0; // 0-100
@@ -86,7 +86,7 @@ class Ui {
     virtual ~Ui() = default;
 
     virtual void on_event(const Event& e) = 0;
-    /// Pick a network from what the gateway sees; nullopt cancels.
+    /// Pick a network from what the compute sees; nullopt cancels.
     virtual std::optional<std::string> choose_network(const std::vector<Network>& networks) = 0;
     /// The Wi-Fi password for `ssid`; nullopt cancels.
     virtual std::optional<Secret> password(std::string_view ssid) = 0;
@@ -96,7 +96,7 @@ class Ui {
 
 struct Outcome {
     bool ok = false;
-    /// ok && !confirmed: the gateway joined and stopped advertising, but its
+    /// ok && !confirmed: the compute joined and stopped advertising, but its
     /// `bye` never arrived; it most likely committed (PROTOCOL §7.4).
     bool confirmed = false;
     std::optional<configurator::SignedResult> receipt;

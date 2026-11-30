@@ -1,11 +1,14 @@
-// Factory personalization (PROVISIONING §1.1): one identity per gateway.
+// Factory personalization (PROVISIONING §1.1): one identity per compute.
 //
-// The factory station generates each gateway's P-256 key, a certificate for
-// Teton-<ID> signed by the Teton CA, a random 10-digit setup code and the
-// SPAKE2+ record derived from it (owner's decision 2026-11-29: the factory
-// generates all of it). The gateway receives the key, the certificate and the
-// record; the code goes only onto the label. The station must delete its copy
-// of the key once the identity is on the gateway.
+// Two ways (R18, SECURITY_MODEL §11):
+//  * personalize_request(): the compute generated its own key (in its TPM, or
+//    a file) and sent only a certificate request; the station signs it. No
+//    private key ever reaches the station. The production path.
+//  * personalize(): the station generates the key too (the demo's original
+//    flow, owner's decision 2026-11-29); it must delete its copy afterwards.
+// Either way the station draws the 10-digit setup code, derives the SPAKE2+
+// record, and prints the code once on the removable setup card (R16); it
+// keeps no copy (R11).
 #pragma once
 
 #include "keymaker/bytes.hpp"
@@ -44,22 +47,37 @@ class CaSigner {
     crypto::EcKey key_;
 };
 
-/// One gateway's identity, as written to its identity directory, plus its
+/// One compute's identity, as written to its identity directory, plus its
 /// setup code for the label. key_pem, verifier_json and setup_code are secret.
 struct Identity {
     std::string device_id;
     std::string cert_pem;
-    SecureBytes key_pem;       // unencrypted PKCS#8: the gateway's device.key
+    SecureBytes key_pem;       // unencrypted PKCS#8: the compute's device.key
     SecureBytes verifier_json; // {"v":1,"w0":…,"L":…}: the SPAKE2+ record, never the code
     SetupCode setup_code;
 
-    /// The label text TETON:1;ID=<id>;CODE=<code>; (PROTOCOL §10).
-    [[nodiscard]] Secret label_qr() const;
+    /// The setup card text TETON:1;ID=<id>;CODE=<code>; (PROTOCOL §10).
+    [[nodiscard]] Secret setup_card() const;
+    /// The device label text TETON:1;ID=<id>; : no code (R16).
+    [[nodiscard]] std::string device_label() const;
 };
+
+/// The key as an unencrypted PKCS#8 PEM, in wiped memory (a software key).
+SecureBytes private_key_pem(const crypto::EcKey& key);
+
+/// A PKCS#10 certificate request for Teton-<device_id>, signed by `key` (which
+/// may live in a TPM or token): what `keymaker-compute enroll` sends (R18).
+Result<std::string> certificate_request(const crypto::EcKey& key, std::string_view device_id);
 
 /// Generate a complete identity for `device_id`, valid from `now_unix` for
 /// `validity_days`. Runs scrypt once (about 0.3 s).
 Result<Identity> personalize(const CaSigner& ca, std::string_view device_id, std::uint64_t now_unix,
                              std::uint32_t validity_days = 3650);
+
+/// Sign a compute's certificate request (R18): the request's own signature
+/// must verify, its key must be P-256 and its subject must name a valid device
+/// ID (serialNumber). The returned identity has an empty key_pem.
+Result<Identity> personalize_request(const CaSigner& ca, std::string_view csr_pem, std::uint64_t now_unix,
+                                     std::uint32_t validity_days = 3650);
 
 } // namespace keymaker::factory

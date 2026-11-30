@@ -16,6 +16,8 @@
 #include <openssl/obj_mac.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
+#include <openssl/store.h>
+#include <openssl/ui.h>
 
 namespace keymaker::crypto {
 
@@ -183,6 +185,42 @@ Result<EcKey> EcKey::from_pkcs8_pem(std::string_view pem) {
     if (!pk) {
         ossl::drain_errors();
         return fail(ErrorKind::Invalid, "device key is not an unencrypted PKCS#8 PEM key");
+    }
+    if (!is_p256(pk.get())) {
+        return fail(ErrorKind::Invalid, "device key is not P-256");
+    }
+    return EcKey(pk.release());
+}
+
+Result<EcKey> EcKey::from_store_uri(std::string_view uri) {
+    const std::string u(uri);
+    // UI_null(): a key that needs a PIN or passphrase fails instead of prompting.
+    OSSL_STORE_CTX* ctx = OSSL_STORE_open(u.c_str(), UI_null(), nullptr, nullptr, nullptr);
+    if (ctx == nullptr) {
+        ossl::drain_errors();
+        return fail(ErrorKind::Invalid, "device key URI cannot be opened (is its OpenSSL provider configured?)");
+    }
+    EVP_PKEY* found = nullptr;
+    if (OSSL_STORE_expect(ctx, OSSL_STORE_INFO_PKEY) == 1) {
+        while (found == nullptr && OSSL_STORE_eof(ctx) == 0) {
+            OSSL_STORE_INFO* info = OSSL_STORE_load(ctx);
+            if (info == nullptr) {
+                if (OSSL_STORE_error(ctx) != 0) {
+                    break;
+                }
+                continue;
+            }
+            if (OSSL_STORE_INFO_get_type(info) == OSSL_STORE_INFO_PKEY) {
+                found = OSSL_STORE_INFO_get1_PKEY(info);
+            }
+            OSSL_STORE_INFO_free(info);
+        }
+    }
+    (void)OSSL_STORE_close(ctx);
+    ossl::drain_errors();
+    ossl::PkeyPtr pk(found);
+    if (!pk) {
+        return fail(ErrorKind::Invalid, "device key URI holds no usable private key");
     }
     if (!is_p256(pk.get())) {
         return fail(ErrorKind::Invalid, "device key is not P-256");

@@ -99,7 +99,7 @@ TEST(Spake2Plus, TheRecordIsBoundToTheDeviceId) {
     const auto code = SetupCode::parse(kCode).value();
     const auto a = spake2plus::derive_secrets(code, "3F9A2C");
     const auto b = spake2plus::derive_secrets(code, "3F9A2D");
-    EXPECT_NE(a.w0.bytes, b.w0.bytes) << "same code on two gateways gives unrelated records";
+    EXPECT_NE(a.w0.bytes, b.w0.bytes) << "same code on two computes gives unrelated records";
     EXPECT_NE(a.w1.bytes, b.w1.bytes);
 }
 
@@ -123,7 +123,7 @@ TEST(Spake2Plus, HostileSharesAreRejected) {
 }
 
 TEST(Spake2Plus, SharesThatCancelTheBlindingAreRejected) {
-    // shareP = w0*M makes X - w0*M the identity, so the gateway's Z would be the
+    // shareP = w0*M makes X - w0*M the identity, so the compute's Z would be the
     // identity; shareV = w0*N does the same on the configurator's side. RFC 9383
     // requires aborting. (Points computed with tests/vectors/spake2plus.py.)
     const Bytes w0_m = unhex("043a04152acf75cc407d2be034241cd0425ac5d85571f009635a0370cdf234ccd6"
@@ -148,4 +148,17 @@ TEST(Spake2Plus, InvalidRecordsAndScalarsAreRefused) {
     EXPECT_FALSE(spake2plus::VerifierRecord::from_bytes(n_order, unhex(kL)).has_value());
     EXPECT_FALSE(spake2plus::Prover::start_with_scalar(rfc_secrets(), rfc_params(), n_order).has_value());
     EXPECT_FALSE(spake2plus::Prover::start_with_scalar(rfc_secrets(), rfc_params(), Bytes(31, 1)).has_value());
+}
+
+TEST(Spake2Plus, TheVerifierShareIsFreshEveryRun) {
+    // SECURITY_MODEL G6: the compute draws a new y for every session, so two
+    // answers to the same M1 share neither the share nor the keys.
+    const auto params = spake2plus::keymaker_params("3F9A2C");
+    const auto good = spake2plus::derive_secrets(SetupCode::parse(kCode).value(), "3F9A2C");
+    const auto rec = spake2plus::make_record(good);
+    const auto p = spake2plus::Prover::start(good, params);
+    const auto r1 = spake2plus::respond(rec, params, p.share()).value();
+    const auto r2 = spake2plus::respond(rec, params, p.share()).value();
+    EXPECT_NE(r1.share_v, r2.share_v) << "fresh y every run";
+    EXPECT_NE(r1.keys.k_shared.bytes, r2.keys.k_shared.bytes);
 }

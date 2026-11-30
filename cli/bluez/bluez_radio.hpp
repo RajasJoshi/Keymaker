@@ -1,8 +1,8 @@
 // The configurator's radio on BlueZ (ARCHITECTURE §2.1, PROTOCOL §2.5), over
 // GDBus on the system bus. Scans for Teton-<ID>, connects, pairs with its own
 // NoInputNoOutput agent (registered as the default agent only while a
-// connection is open, and accepting only the gateway being provisioned),
-// moves chunks through the RX / TX characteristics, and removes the gateway
+// connection is open, and accepting only the compute being provisioned),
+// moves chunks through the RX / TX characteristics, and removes the compute
 // afterwards so no bond is kept.
 #pragma once
 

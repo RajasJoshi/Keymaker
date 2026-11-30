@@ -1,4 +1,4 @@
-// The gateway's view of the air before any key exists: arbitrary messages into a
+// The compute's view of the air before any key exists: arbitrary messages into a
 // fresh DeviceSession (hello parsing, record parsing, state checks).
 #include "common.hpp"
 

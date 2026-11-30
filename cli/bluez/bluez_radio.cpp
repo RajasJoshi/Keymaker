@@ -193,7 +193,7 @@ class BluezConnection final : public Connection {
             (void)call(bus_, loop_, tx_path_, "org.bluez.GattCharacteristic1", "StopNotify", nullptr, 2s);
         }
         (void)call(bus_, loop_, device_path_, "org.bluez.Device1", "Disconnect", nullptr, 5s);
-        // No bond is kept (PROTOCOL §2.5): forget the gateway and its keys.
+        // No bond is kept (PROTOCOL §2.5): forget the compute and its keys.
         (void)call(bus_, loop_, adapter_path_, "org.bluez.Adapter1", "RemoveDevice",
                    g_variant_new("(o)", device_path_.c_str()), 5s); // NOLINT(cppcoreguidelines-pro-type-vararg)
         if (agent_registered_) {
@@ -221,7 +221,7 @@ class BluezConnection final : public Connection {
         }
         connected_ = true;
         if (!loop_.run_until([this] { return services_resolved() || !connected_; }, 20s) || !connected_) {
-            return fail(ErrorKind::Io, "the gateway's services did not appear");
+            return fail(ErrorKind::Io, "the compute's services did not appear");
         }
         // Explicit pairing, Just Works (PROTOCOL §2.5); our agent answers for this device only.
         const Reply p = call(bus_, loop_, device_path_, "org.bluez.Device1", "Pair", nullptr, 40s);
@@ -348,7 +348,7 @@ class BluezConnection final : public Connection {
             }
         }
         if (rx_path_.empty() || tx_path_.empty()) {
-            return fail(ErrorKind::Io, "the gateway does not offer the Keymaker service");
+            return fail(ErrorKind::Io, "the compute does not offer the Keymaker service");
         }
         return {};
     }
@@ -377,7 +377,7 @@ class BluezConnection final : public Connection {
         }
     }
 
-    /// Just Works for the gateway being provisioned only; everything else,
+    /// Just Works for the compute being provisioned only; everything else,
     /// and every PIN or passkey request, is refused (PROTOCOL §2.5).
     static void on_agent_call(GDBusConnection* /*c*/, const gchar* /*sender*/, const gchar* /*path*/,
                               const gchar* /*iface*/, const gchar* method, GVariant* params, GDBusMethodInvocation* inv,
@@ -396,7 +396,7 @@ class BluezConnection final : public Connection {
                 return;
             }
         }
-        g_dbus_method_invocation_return_dbus_error(inv, "org.bluez.Error.Rejected", "not the gateway being set up");
+        g_dbus_method_invocation_return_dbus_error(inv, "org.bluez.Error.Rejected", "not the compute being set up");
     }
 
     GDBusConnection* bus_;

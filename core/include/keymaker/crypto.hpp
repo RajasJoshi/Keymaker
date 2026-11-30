@@ -37,6 +37,11 @@ class EcKey {
     static Result<EcKey> from_public_point(ByteView point);
     /// Private key from an unencrypted PKCS#8 PEM; must be P-256.
     static Result<EcKey> from_pkcs8_pem(std::string_view pem);
+    /// Private key through an OpenSSL store URI (COMPUTE.md §7.1, R5): a key
+    /// kept in a TPM or token by a provider configured in openssl.cnf
+    /// (`handle:0x81000001` with tpm2-openssl, `pkcs11:…` with pkcs11-provider),
+    /// or `file:/path`. Never prompts for a passphrase; must be P-256.
+    static Result<EcKey> from_store_uri(std::string_view uri);
     /// Takes a new reference to an existing OpenSSL key; must be P-256.
     static Result<EcKey> from_native(evp_pkey_st* pkey);
 

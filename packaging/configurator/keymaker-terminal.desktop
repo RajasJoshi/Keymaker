@@ -2,15 +2,15 @@
 Type=Application
 Version=1.5
 Name=Keymaker (terminal)
-GenericName=Teton gateway Wi-Fi setup
+GenericName=Teton compute Wi-Fi setup
 Comment=The keymaker wizard in a terminal
 Exec=/usr/share/keymaker/keymaker-desktop
 Icon=keymaker
 Terminal=true
 Categories=Network;
-Keywords=Teton;WiFi;Wi-Fi;Bluetooth;provisioning;gateway;
+Keywords=Teton;WiFi;Wi-Fi;Bluetooth;provisioning;compute;
 Actions=batch;
 
 [Desktop Action batch]
-Name=Several gateways (batch)
+Name=Several computes (batch)
 Exec=/usr/share/keymaker/keymaker-desktop --loop

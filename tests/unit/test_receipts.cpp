@@ -10,6 +10,7 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <unistd.h>
 
 using namespace keymaker;
@@ -31,7 +32,7 @@ ResultBody success_body(std::string ssid = std::string(kSsid)) {
                       .uptime_s = 42};
 }
 
-/// A result signed the way the gateway signs it (PROTOCOL §7.3).
+/// A result signed the way the compute signs it (PROTOCOL §7.3).
 configurator::SignedResult sign_result(const device::DeviceIdentity& dev, const ResultBody& body,
                                        std::uint8_t session = 0x11) {
     configurator::SignedResult r;
@@ -261,4 +262,24 @@ TEST(Receipts, TerminalOutputCannotCarryEscapeSequences) {
                                  "2J"),
               "\\u009B2J")
         << "UTF-8 C1 CSI";
+}
+
+TEST(Receipts, ResultsAndExportsCarryOnlyTechnicalFields) {
+    // SECURITY_MODEL G13 / R20: a result, a receipt and a CSV row hold network
+    // facts only, never a person, a room or free text.
+    const std::set<std::string> allowed{"ok",     "device_id", "ssid",    "ip", "gateway", "gateway_reachable",
+                                        "reason", "boot_id",   "uptime_s"};
+    ResultBody failure = success_body();
+    failure.ok = false;
+    failure.reason = FailureReason::WrongPassword;
+    for (const ResultBody& b : {success_body(), failure}) {
+        const Bytes json = b.to_json();
+        const auto j = nlohmann::json::parse(json.begin(), json.end());
+        for (const auto& [key, value] : j.items()) {
+            EXPECT_TRUE(allowed.contains(key)) << "unexpected result field " << key;
+        }
+    }
+    EXPECT_EQ(cli::csv_header(), "device_id,received_at_utc,verified,problem,ssid,ip,router,router_reachable,boot_id,"
+                                 "uptime_s,cert_serial,file\r\n")
+        << "a new CSV column needs a G13 review first";
 }

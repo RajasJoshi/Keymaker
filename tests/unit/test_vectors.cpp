@@ -6,6 +6,7 @@
 #include "keymaker/configurator.hpp"
 #include "keymaker/crypto.hpp"
 #include "keymaker/label.hpp"
+#include "keymaker/msg.hpp"
 #include "keymaker/profile.hpp"
 #include "keymaker/spake2plus.hpp"
 
@@ -199,7 +200,7 @@ TEST(Vectors, Label) {
 // Driving the real state machines with the vector scalars reproduces the
 // reference M1 and M2, and, given the reference M2/M3, the configurator emits
 // exactly the reference M4. (M3 holds a randomized ECDSA signature, so the
-// gateway's own M3 differs from the reference in that field only.)
+// compute's own M3 differs from the reference in that field only.)
 TEST(Vectors, StateMachinesReproduceWireBytes) {
     auto start = configurator::ConfiguratorSession::start(anchor(), "3F9A2C", vector_secrets(), kNow, vbin("x_hex"));
     auto& [cfg, m1] = start.value();
@@ -217,9 +218,18 @@ TEST(Vectors, StateMachinesReproduceWireBytes) {
     const auto ev = cfg.handle(vbin("m3_b64")).value();
     EXPECT_EQ(std::get<configurator::SendBytes>(ev).bytes, vbin("m4_b64"));
 
-    // The gateway accepts the reference confirmation and opens the channel.
+    // The compute accepts the reference confirmation and opens the channel.
     const auto after = dev.handle(vbin("m4_b64"), store, kNow);
     ASSERT_EQ(after.size(), 1U);
     EXPECT_TRUE(dev.is_authenticated());
     EXPECT_EQ(store.state.failures, 0U);
+}
+
+TEST(Vectors, SetWifiMessageMatchesThePythonReference) {
+    // The bytes the configurator seals (PROTOCOL §7.2), byte for byte.
+    const WifiCredentials wpa2{"StMarys-Devices", Secret("Wing4-Clinical!"), Security::Wpa2, false, std::string("US")};
+    const SecureBytes a = msg::inner_set_wifi(wpa2);
+    EXPECT_EQ(Bytes(a.begin(), a.end()), vbin("set_wifi_plaintext_b64"));
+    auto parsed = msg::parse_inner(vbin("set_wifi_plaintext_b64")).value();
+    EXPECT_EQ(std::get<msg::SetWifi>(parsed).creds.psk.view(), "Wing4-Clinical!");
 }

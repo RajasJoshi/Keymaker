@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """keymaker-gui: a basic technician GUI for Keymaker (docs/CONFIGURATOR.md §10).
 
-Runs `keymaker --json` for each gateway and draws its events. It has no
-protocol, crypto or Bluetooth code of its own: the gateway only ever talks to
+Runs `keymaker --json` for each compute and draws its events. It has no
+protocol, crypto or Bluetooth code of its own: the compute only ever talks to
 the keymaker binary. The label and the Wi-Fi password go to keymaker's stdin
 and nowhere else (never arguments, environment or logs).
 
     keymaker-gui [--batch] [--sim PORT ...] [--keymaker PATH]
 
-One gateway per run by default; --batch (or the switch on the start page)
-sets up one gateway after another with a running tally.
+One compute per run by default; --batch (or the switch on the start page)
+sets up one compute after another with a running tally.
 
 JobDriver (no GTK) turns keymaker's JSON events into calls on a small UI
 interface; the GTK window implements it, and tests/gui/run_gui_driver.py
@@ -18,6 +18,7 @@ implements it with a scripted fake, so the logic is tested without a display.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import pathlib
 import shutil
@@ -143,16 +144,16 @@ CSS = """
 
 def load_gtk():
     """GTK 4 through PyGObject, imported only here so JobDriver needs no GTK."""
-    import gi  # noqa: PLC0415
+    import gi
 
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
-    from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: PLC0415
+    from gi.repository import Gdk, Gio, GLib, Gtk
 
     return Gdk, Gio, GLib, Gtk
 
 
-def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803 (module names)
+def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:
 
     def label(text: str = "", css: str | None = None, wrap: bool = True, xalign: float = 0.0) -> Gtk.Label:
         w = Gtk.Label(label=text, xalign=xalign, wrap=wrap)
@@ -178,9 +179,9 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
         return row
 
     class Window(Gtk.ApplicationWindow):
-        STEPS = [("scanning", "found", "Looking for the gateway"),
-                 ("authenticating", "authenticated", "Checking it is a genuine Teton gateway"),
-                 ("connecting", None, "Joining the Wi-Fi network")]
+        STEPS = (("scanning", "found", "Looking for the compute"),
+                 ("authenticating", "authenticated", "Checking it is a genuine Teton compute"),
+                 ("connecting", None, "Joining the Wi-Fi network"))
 
         def __init__(self, app: Gtk.Application) -> None:
             super().__init__(application=app, title="Keymaker")
@@ -207,18 +208,18 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
             p = page()
             self.start_title = label("", "title")
             p.append(self.start_title)
-            # One gateway (the default) or a batch: one gateway after another with a tally.
+            # One compute (the default) or a batch: one compute after another with a tally.
             mode = Gtk.Box(spacing=0, halign=Gtk.Align.START)
             mode.add_css_class("linked")
-            self.single_button = Gtk.ToggleButton(label="One gateway")
-            self.batch_button = Gtk.ToggleButton(label="Several gateways (batch)", group=self.single_button)
+            self.single_button = Gtk.ToggleButton(label="One compute")
+            self.batch_button = Gtk.ToggleButton(label="Several computes (batch)", group=self.single_button)
             (self.batch_button if args.batch else self.single_button).set_active(True)
             for b in (self.single_button, self.batch_button):
                 b.connect("toggled", lambda _b: self._mode_changed())
                 mode.append(b)
             p.append(mode)
             grid = Gtk.Grid(row_spacing=8, column_spacing=12)
-            self.ssid = Gtk.Entry(placeholder_text="empty: choose from what the gateway sees", hexpand=True)
+            self.ssid = Gtk.Entry(placeholder_text="empty: choose from what the compute sees", hexpand=True)
             self.security = Gtk.DropDown.new_from_strings(SECURITY_CHOICES)
             self.country = Gtk.Entry(placeholder_text="e.g. IN (optional)", max_length=2)
             for row, (text, widget) in enumerate((("Wi-Fi network", self.ssid), ("Security", self.security),
@@ -226,7 +227,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
                 grid.attach(label(text, wrap=False), 0, row, 1, 1)
                 grid.attach(widget, 1, row, 1, 1)
             p.append(grid)
-            p.append(label("Scan the gateway label, or type ID and code (3F9A2C 12345-67890):"))
+            p.append(label("Scan the setup card, or type ID and code (3F9A2C 12345-67890):"))
             self.label_entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
             self.label_entry.set_property("placeholder-text", "label")
             self.label_entry.connect("activate", lambda _e: self.start_job())  # scanners end with Enter
@@ -256,7 +257,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
 
         def _build_choose(self) -> None:
             p = page()
-            p.append(label("Which network should the gateway join?", "title"))
+            p.append(label("Which network should the compute join?", "title"))
             self.network_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
             self.network_list.connect("row-activated", lambda _l, _r: self._choose_done(True))
             scroll = Gtk.ScrolledWindow(vexpand=True, child=self.network_list)
@@ -278,7 +279,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
 
         def _build_retry(self) -> None:
             p = page()
-            p.append(label("The gateway could not join", "title"))
+            p.append(label("The compute could not join", "title"))
             self.retry_text = label("")
             p.append(self.retry_text)
             p.append(buttons(("Stop", lambda: self._retry_done(False), False),
@@ -302,7 +303,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
             self.close_button.connect("clicked", lambda _b: self.close())
             self.again_button = Gtk.Button(label="Try again")
             self.again_button.connect("clicked", lambda _b: self.show_start())
-            self.next_button = Gtk.Button(label="Next gateway")
+            self.next_button = Gtk.Button(label="Next compute")
             self.next_button.connect("clicked", lambda _b: self.show_start())
             for b in (self.close_button, self.again_button, self.next_button):
                 row.append(b)
@@ -321,8 +322,8 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
             return self.batch_button.get_active()
 
         def _mode_changed(self) -> None:
-            self.start_title.set_text("Set up Teton gateways, one after another" if self.batch
-                                      else "Set up a Teton gateway")
+            self.start_title.set_text("Set up Teton computes, one after another" if self.batch
+                                      else "Set up a Teton compute")
             done = self.online + self.failed + self.no_receipt
             self.tally.set_text(self._tally_text() if self.batch and done else "")
 
@@ -335,7 +336,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
         def start_job(self) -> None:
             text = self.label_entry.get_text().strip()
             if not text:
-                self.start_note.set_text("Scan or type the gateway label first.")
+                self.start_note.set_text("Scan or type the setup card first.")
                 return
             self.label_entry.set_text("")  # the label holds the setup code
             security = SECURITY_CHOICES[self.security.get_selected()]
@@ -355,7 +356,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
             self.reader = Gio.DataInputStream.new(self.proc.get_stdout_pipe())
             self.driver = JobDriver(self, self._send, text)
             del text
-            self.working_title.set_text("Setting up the gateway")
+            self.working_title.set_text("Setting up the compute")
             for (_s, _d, step), w in zip(self.STEPS, self.step_labels, strict=True):
                 w.set_text("○  " + step)
             self.status.set_text("")
@@ -395,10 +396,8 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
             self._read_next()
 
         def _on_exit(self, proc, res) -> None:
-            try:
+            with contextlib.suppress(GLib.Error):  # the exit status below says what happened
                 proc.wait_finish(res)
-            except GLib.Error:
-                pass
             self.exit_status = proc.get_exit_status() if proc.get_if_exited() else -1
             self._maybe_ended()
 
@@ -427,10 +426,10 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
             if kind == "found":
                 self.working_title.set_text(f"Setting up Teton-{ev.get('device_id', '')}")
             elif kind == "network_seen":
-                self.status.set_text(f"The gateway can see {ev.get('ssid')} "
+                self.status.set_text(f"The compute can see {ev.get('ssid')} "
                                      f"({signal_word(int(ev.get('signal', 0)))} signal).")
             elif kind == "reconnecting":
-                self.status.set_text("The connection dropped before the gateway confirmed. Reconnecting …")
+                self.status.set_text("The connection dropped before the compute confirmed. Reconnecting …")
             elif kind == "wifi_failed":
                 self.status.set_text(ev.get("message", ""))
             self.stack.set_visible_child_name("working")
@@ -469,7 +468,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
 
         def ask_retry(self, ev: dict, reply: Callable[[bool], None]) -> None:
             self._retry_reply = reply
-            self.retry_text.set_text(ev.get("message", "The gateway could not join the network."))
+            self.retry_text.set_text(ev.get("message", "The compute could not join the network."))
             self.stack.set_visible_child_name("retry")
 
         def _retry_done(self, again: bool) -> None:
@@ -481,7 +480,7 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
             for cls in ("ok", "bad"):
                 self.result_mark.remove_css_class(cls)
             if ev.get("event") == "succeeded" and ev.get("receipt_error"):
-                # The gateway is online, but the handover has no proof: say so, never a plain ✔.
+                # The compute is online, but the handover has no proof: say so, never a plain ✔.
                 self.no_receipt += 1
                 self.result_mark.set_text("⚠")
                 self.result_mark.add_css_class("bad")
@@ -508,9 +507,9 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
                 self.result_mark.add_css_class("bad")
                 self.result_title.set_text("Not set up")
                 self.result_text.set_text(ev.get("message", ev.get("code", "")))
-            failed = ev.get("event") != "succeeded"  # an online gateway without a receipt is not retried
+            failed = ev.get("event") != "succeeded"  # an online compute without a receipt is not retried
             self.result_tally.set_text(self._tally_text() if self.batch else "")
-            # Batch: Next gateway (or Done). One gateway: Close, plus Try again after a failure.
+            # Batch: Next compute (or Done). One compute: Close, plus Try again after a failure.
             self.next_button.set_visible(self.batch)
             self.again_button.set_visible(not self.batch and failed)
             self.close_button.set_label("Done" if self.batch else "Close")
@@ -540,11 +539,11 @@ def run_gtk(args: argparse.Namespace, Gdk, Gio, GLib, Gtk) -> int:  # noqa: N803
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="keymaker-gui", description="Set up Teton gateways (runs keymaker --json).")
+    ap = argparse.ArgumentParser(prog="keymaker-gui", description="Set up Teton computes (runs keymaker --json).")
     ap.add_argument("--sim", type=int, action="append", default=[], metavar="PORT",
-                    help="use simulated gateways on these localhost ports instead of Bluetooth")
+                    help="use simulated computes on these localhost ports instead of Bluetooth")
     ap.add_argument("--batch", action="store_true",
-                    help="start in batch mode: one gateway after another (default: one gateway)")
+                    help="start in batch mode: one compute after another (default: one compute)")
     ap.add_argument("--keymaker", default="keymaker",
                     help="the keymaker binary to run (default: from PATH, else build/release/cli/keymaker)")
     args = ap.parse_args(argv)

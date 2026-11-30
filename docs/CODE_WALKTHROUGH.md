@@ -1,7 +1,7 @@
 # Keymaker code walkthrough (Stages 2–3)
 
 This document explains the code in depth (the Stage 2 core, and the Stage 3
-gateway agent in §20): what each part does, how it
+compute agent in §20): what each part does, how it
 does it, and *why* it is built that way. It is meant to be read alongside the
 source. `docs/PROTOCOL.md` says what must happen on the wire;
 `docs/CODE_FLOW.md` has the diagrams; this file explains the code in between.
@@ -17,7 +17,7 @@ Code snippets are copied from the source and shortened where marked `…`.
 5. [SPAKE2+ in depth](#5-spake2-in-depth)
 6. [Device certificates](#6-device-certificates)
 7. [Wire messages, credentials, labels](#7-wire-messages-credentials-labels)
-8. [The gateway session](#8-the-gateway-session)
+8. [The compute session](#8-the-compute-session)
 9. [The configurator session](#9-the-configurator-session)
 10. [The encrypted channel](#10-the-encrypted-channel)
 11. [Site profiles](#11-site-profiles)
@@ -29,7 +29,7 @@ Code snippets are copied from the source and shortened where marked `…`.
 17. [One session, step by step](#17-one-session-step-by-step)
 18. [How to change things safely](#18-how-to-change-things-safely)
 19. [Known limits](#19-known-limits)
-20. [The gateway agent (Stage 3)](#20-the-gateway-agent-stage-3)
+20. [The compute agent (Stage 3)](#20-the-compute-agent-stage-3)
 
 ---
 
@@ -38,7 +38,7 @@ Code snippets are copied from the source and shortened where marked `…`.
 ```
 core/   keymaker_core   protocol + security logic. No radio, no files, no sockets, no clock.
 link/   keymaker_link   moves bytes: transport interface + simulated BLE over localhost TCP
-gateway/ keymaker_gateway + keymaker-gateway: the gateway agent (Stage 3, section 20)
+compute/ keymaker_compute + keymaker-compute: the compute agent (Stage 3, section 20)
 cli/    keymaker_cli + keymaker: the configurator (Stage 4, section 21)
 tests/  GoogleTest suite (102 tests) + independent Python reference (tests/vectors/)
 fuzz/   9 libFuzzer targets + seed generator + smoke runner
@@ -53,7 +53,7 @@ About 7,300 lines in total: 4,300 in `core/`, 650 in `link/`, 1,300 in tests,
 `keymaker_core` never performs I/O. A session is a value you feed:
 
 ```cpp
-// gateway side
+// compute side
 std::vector<DeviceEvent> DeviceSession::handle(ByteView raw, AttemptStore& store, std::uint64_t now_unix);
 // configurator side
 Result<ConfigEvent> ConfiguratorSession::handle(ByteView raw);
@@ -69,7 +69,7 @@ Why this matters:
   sessions in memory. The two end-to-end tests do the same over sockets.
 * **Deterministic.** Time is a parameter, so lockout timing (including a clock
   that jumps backwards) is tested exactly, not with `sleep()`.
-* **One implementation of the rules.** Stage 3 (BlueZ gateway) and Stage 4
+* **One implementation of the rules.** Stage 3 (BlueZ compute) and Stage 4
   (CLI configurator) add no protocol logic. They only pump bytes. A security
   bug can only live in one place.
 
@@ -175,8 +175,8 @@ Stopping is the only safe answer. **No peer input can reach `fatal()`**; the
 fuzzers verify this by never crashing.
 
 `ErrorKind` lets callers react without parsing strings: the CLI (Stage 4) will
-map `WrongCode` to "the setup code does not match this gateway", `WrongDevice`
-to "this is a different gateway than the label", and so on.
+map `WrongCode` to "the setup code does not match this compute", `WrongDevice`
+to "this is a different compute than the label", and so on.
 
 ### 2.3 `constants.hpp`
 
@@ -226,7 +226,7 @@ bool push(bool is_object) {
 
 * **Duplicate keys are rejected.** `{"v":1,"v":2}` is legal JSON, but parsers
   disagree on which value wins. If the configurator's parser and a future
-  gateway's parser disagreed, they could see different messages under the same
+  compute's parser disagreed, they could see different messages under the same
   transcript hash.
 * **Nesting deeper than 8 is rejected**, so a hostile message cannot exhaust the
   stack with `[[[[[[…`.
@@ -342,7 +342,7 @@ size would not fit, instead of silently truncating.
 
 * `from_pkcs8_pem()` loads the device's private key. It passes a passphrase
   callback that always fails, so an encrypted key file is refused instead of
-  OpenSSL prompting on a terminal (which would hang a headless gateway).
+  OpenSSL prompting on a terminal (which would hang a headless compute).
 * `from_public_point()` validates the point fully (`EVP_PKEY_public_check`).
 * `from_native()` refuses anything that is not P-256 (`is_p256()` asks OpenSSL
   for the group name).
@@ -370,7 +370,7 @@ The transcript hash is the session's fingerprint. Two details make it sound:
 
 * **Length prefixes.** Without them, messages `"ab" + "c"` and `"a" + "bc"`
   would hash the same. With them, message boundaries are part of the hash.
-* **Context strings.** `TH2` (what the gateway signs) and `TH` (what keys and
+* **Context strings.** `TH2` (what the compute signs) and `TH` (what keys and
   records are bound to) use different contexts, so a value computed for one
   purpose can never be reused for the other (domain separation).
 
@@ -386,7 +386,7 @@ a peer is an expected outcome, not an exceptional one, so callers turn it into
 `ErrorKind::BadSignature` themselves.
 
 `result_digest(th, body) = SHA-256("TETON-PROV-v1" | "|result|" | TH | body)`.
-The gateway signs this for the provisioning result. Including TH binds the
+The compute signs this for the provisioning result. Including TH binds the
 result to *this* session, so an old "ok" result cannot be replayed into a new
 session.
 
@@ -444,7 +444,7 @@ secret agree on a strong key such that:
 * an active attacker gets **exactly one guess per connection**;
 * both sides prove they know the secret, at the same time.
 
-SPAKE2+ is the *augmented* variant: the gateway (Verifier) stores a value
+SPAKE2+ is the *augmented* variant: the compute (Verifier) stores a value
 derived from the code, not the code itself.
 
 ### 5.2 Registration: from code to stored record
@@ -472,18 +472,18 @@ Keymaker's profile:
 * `salt` = `SHA-256("TETON-PROV-v1|spake2plus-salt|3F9A2C")`.
 
 Binding the device ID into both the salt and the identities means **the same
-code on two gateways gives unrelated records** (tested by
-`TheRecordIsBoundToTheDeviceId`), and brute-forcing one gateway's record does
+code on two computes gives unrelated records** (tested by
+`TheRecordIsBoundToTheDeviceId`), and brute-forcing one compute's record does
 nothing for another.
 
-`make_record()` computes `L = w1·P` (P is the curve's base point). The gateway
+`make_record()` computes `L = w1·P` (P is the curve's base point). The compute
 stores `(w0, L)`. The configurator recomputes `(w0, w1)` from the label every
 session.
 
-**Why scrypt, and why it costs the gateway nothing.** Only two parties ever
+**Why scrypt, and why it costs the compute nothing.** Only two parties ever
 run the derivation: the factory, once per device, and the configurator, once
-per session. The gateway only uses `(w0, L)`. So the derivation can be heavy
-(128 MiB, about 0.3 s on a laptop) without slowing any gateway down, and that
+per session. The compute only uses `(w0, L)`. So the derivation can be heavy
+(128 MiB, about 0.3 s on a laptop) without slowing any compute down, and that
 weight is exactly what someone who steals a record has to pay per guess.
 scrypt is memory-hard: every guess needs its own 128 MiB, which limits how
 many guesses a GPU can run at once, where PBKDF2 needed almost no memory.
@@ -496,7 +496,7 @@ M and N are two fixed points published in the RFC, chosen so that nobody knows
 their discrete logarithm relative to P (nobody knows an `m` with `M = m·P`).
 
 ```
-Configurator (knows w0, w1)              Gateway (knows w0, L = w1·P)
+Configurator (knows w0, w1)              Compute (knows w0, L = w1·P)
 x random                                 y random
 X = x·P + w0·M      ── shareP ──▶
                     ◀── shareV ──        Y = y·P + w0·N
@@ -505,17 +505,17 @@ V = w1·(Y − w0·N)                        V = y·L
 ```
 
 **Why both sides get the same Z and V.** Subtracting `w0·N` from Y removes the
-blinding and leaves `y·P`; then `Z = x·y·P`. The gateway does the mirror image:
+blinding and leaves `y·P`; then `Z = x·y·P`. The compute does the mirror image:
 `X − w0·M = x·P`, so `Z = y·x·P`. Similarly `V = w1·y·P` on both sides.
 
 **Why a wrong code gives nothing to test offline.** An attacker without w0
-picks some guess `w0'` and sends `X = x·P + w0'·M`. The gateway computes
+picks some guess `w0'` and sends `X = x·P + w0'·M`. The compute calculates
 `X − w0·M = x·P + (w0' − w0)·M`. To compute the resulting Z for a *second*
 guess, the attacker would need `y·M` with y unknown, which is the hard
 Diffie–Hellman problem. So each connection tests exactly the one guess baked
 into X.
 
-**Why the gateway's stored data is weaker than the code but not trivial.**
+**Why the compute's stored data is weaker than the code but not trivial.**
 Someone who steals `(w0, L)` can derive w0 for every possible code and compare.
 With 10^10 codes and a 128 MiB scrypt run per guess, that is roughly a month
 of one high-end GPU per device (a rough estimate; it was under an hour with
@@ -618,7 +618,7 @@ if ((flags & EXFLAG_CA) != 0U) …                                    // CA:FALS
 … KU_DIGITAL_SIGNATURE …                                            // may sign
 … EcKey::from_native(pub) …                                         // P-256 only
 if (single_common_name(x.get()) != expected_cn) …                   // exactly one CN = Teton-<ID>
-if (claimed_id != label_id) … ErrorKind::WrongDevice                // the gateway on the label
+if (claimed_id != label_id) … ErrorKind::WrongDevice                // the compute on the label
 … denylist …                                                        // not revoked
 ```
 
@@ -634,7 +634,7 @@ Notes on the less obvious checks:
 * **Exactly one common name.** A certificate with two CNs could make different
   parsers read different names. `single_common_name()` returns `nullopt` if the
   CN is missing, repeated, or not valid UTF-8.
-* **Name vs label.** A genuine Teton certificate issued to *another* gateway
+* **Name vs label.** A genuine Teton certificate issued to *another* compute
   passes the CA check. The CN and label checks are what stop a technician
   provisioning the wrong box (`GenuineCertificateForAnotherDeviceIsRejected`).
 * **Time is a parameter.** `now` comes from the caller, so expiry is testable;
@@ -670,7 +670,7 @@ using ToConfigurator = std::variant<ServerHello, DeviceAuth, Record, PlainError>
 using Inner          = std::variant<AuthOk, Scan, SetWifi, Networks, StatusUpdate, ResultMsg, Finish, Bye, InnerError>;
 ```
 
-A gateway parser has no case for `device_auth`, so a gateway cannot be confused
+A compute parser has no case for `device_auth`, so a compute cannot be confused
 by one. The `"t"` field selects the case, and unknown types are errors. Binary
 fields are decoded with strict base64 at parse time, so sessions only ever see
 decoded bytes.
@@ -695,10 +695,10 @@ Enterprise and WEP parse (so a scan can show them) but `request_set_wifi`
 refuses them.
 
 Validation runs on **both** sides: the configurator refuses to send bad
-credentials, and the gateway answers bad ones with an encrypted `bad_request`
+credentials, and the compute answers bad ones with an encrypted `bad_request`
 instead of passing them to NetworkManager.
 
-`ResultBody` is the provisioning outcome (ok, device ID, SSID, IP, gateway,
+`ResultBody` is the provisioning outcome (ok, device ID, SSID, IP, compute,
 reachability, failure reason, boot ID, uptime). It round-trips through
 `to_json()` / `from_json()` byte for byte, which `fuzz_messages` checks.
 
@@ -716,7 +716,7 @@ upper-cases and trims a typed ID.
 
 ---
 
-## 8. The gateway session
+## 8. The compute session
 
 `device.hpp` / `device.cpp`.
 
@@ -821,7 +821,7 @@ The ordering is the security argument:
    guessing for free forever. `AbandonedHandshakeStillCostsAnAttempt` tests
    exactly that.
 2. **Fail closed.** If the counter cannot be written (disk full, read-only
-   filesystem), the gateway sends nothing and closes.
+   filesystem), the compute sends nothing and closes.
    `CorrectCodeIsRefusedWhenTheAttemptCounterCannotBeSaved` checks that even the
    right code is refused and that `device_auth` never appears on the air.
 3. **The clock cannot be wound back.** `last_seen` is stored; `now` is never
@@ -903,7 +903,7 @@ Derives `(w0, w1)` from the label (the 128 MiB scrypt run happens here),
 starts a `Prover` with a random x, and returns the session plus M1.
 
 A second overload takes already-derived secrets (for batch mode, where one
-technician provisions many gateways, and for tests) and an optional fixed x
+technician provisions many computes, and for tests) and an optional fixed x
 (test vectors and fuzzing only).
 
 ### 9.2 States and checks
@@ -928,7 +928,7 @@ SPAKE2+ work and before anything derived from the code exists.
 **On M3** (`DeviceAuth`), three checks, in order:
 
 ```cpp
-// 1. A genuine Teton gateway signed this handshake.
+// 1. A genuine Teton compute signed this handshake.
 if (!crypto::verify(st->device.key, th2, da->sig))        → BadSignature
 // 2. It also knows the setup code (SPAKE2+ confirmV).
 if (!crypto::equal_ct(da->confirm, st->keys.confirm_v))   → WrongCode
@@ -939,11 +939,11 @@ return SendBytes{std::move(m4)};
 ```
 
 This is where the two-factor property lives. To get Wi-Fi credentials, a
-gateway must hold **both** a private key matching a CA-signed certificate for
+compute must hold **both** a private key matching a CA-signed certificate for
 the label's ID, **and** the SPAKE2+ record for the label's code. A leaked CA
 key alone (which, in the demo, is public on purpose) is not enough.
 
-On `WrongCode` the configurator stops without sending M4. The gateway has
+On `WrongCode` the configurator stops without sending M4. The compute has
 already counted the attempt.
 
 **On records:** `auth_ok` moves to `Ready` and returns `Authenticated`. After
@@ -1026,7 +1026,7 @@ AES-GCM authenticates this data without encrypting it. Because of it:
 
 | Attack | Why it fails |
 |---|---|
-| Reflect a gateway record back to the gateway | wrong key **and** wrong direction tag (`ReflectedRecordDoesNotDecrypt`) |
+| Reflect a compute record back to the compute | wrong key **and** wrong direction tag (`ReflectedRecordDoesNotDecrypt`) |
 | Replay record 3 in place of record 4 | counter check first, and n is in the AAD |
 | Move a record into a different session | TH differs, so the tag fails |
 | Change the counter field in the JSON | the AAD no longer matches |
@@ -1080,7 +1080,7 @@ Two details:
 
 On real hardware the link is also encrypted by Bluetooth itself (LE Secure
 Connections only, Just Works, no bonds; PROTOCOL §2.5). That is configured in
-BlueZ by the Stage 3 gateway and the Stage 4 CLI, not in `keymaker_core`.
+BlueZ by the Stage 3 compute and the Stage 4 CLI, not in `keymaker_core`.
 Nothing in this section depends on it: Just Works cannot detect a man in the
 middle, so the core treats the link as hostile either way.
 
@@ -1124,7 +1124,7 @@ class CentralLink {      // configurator (BLE central)
     virtual Status write(ByteView chunk) = 0;                         // GATT write to RX
     virtual Result<std::optional<Bytes>> next_notification() = 0;     // TX notifications
 };
-class PeripheralLink {   // gateway (BLE peripheral)
+class PeripheralLink {   // compute (BLE peripheral)
     virtual std::size_t mtu() const noexcept = 0;
     virtual Result<std::optional<Bytes>> next_write() = 0;
     virtual Status notify(ByteView chunk) = 0;
@@ -1173,7 +1173,7 @@ Every chunk crossing the simulated air is written to a text file:
 C->D    0.173   20 0x40 {"t":"hello","v":1,
 ```
 
-`record()` takes a `std::scoped_lock`, because the gateway and configurator run
+`record()` takes a `std::scoped_lock`, because the compute and configurator run
 on two threads in the end-to-end test. ThreadSanitizer runs that test and
 reports no races.
 
@@ -1198,10 +1198,10 @@ together.
    prove the password never appears (`grep` finds 0 matches), and the tests
    search the reassembled byte stream so a password split across two chunks
    would still be found.
-6. **Decrypted** on the gateway into a `SecureBytes`.
+6. **Decrypted** on the compute into a `SecureBytes`.
 7. **Parsed** by `parse_set_wifi()` into a `Secret`; the JSON object's copy is
    wiped on every path, success or error.
-8. **Validated again** by the gateway.
+8. **Validated again** by the compute.
 9. **Handed to the agent** as `SetWifiRequest{creds}` (Stage 3 passes it to
    NetworkManager over D-Bus).
 10. **Destroyed:** every holder wipes itself when it goes away.
@@ -1298,13 +1298,13 @@ only in its random ECDSA signature, so the test compares its confirmV field.)
 
 ### 14.6 `test_e2e.cpp` (2)
 
-The closest thing to the real system: a gateway thread serving a
+The closest thing to the real system: a compute thread serving a
 `SimPeripheral`, a configurator connecting through `sim::connect`, full
 provisioning over sockets at MTU 23, writing `air-capture-provisioning.txt`.
 The test rebuilds each direction's byte stream from the capture and checks it
 contains the expected handshake messages, the `confirm` message, and an `enc`
 record, but never the password. The second test points the configurator at a
-gateway with a rogue certificate and checks that only M1 was ever sent.
+compute with a rogue certificate and checks that only M1 was ever sent.
 
 ---
 
@@ -1321,8 +1321,8 @@ and violated invariants.
 | `fuzz_messages` | every JSON parser | accepted result bodies round-trip |
 | `fuzz_cert` | `verify_device_cert` | |
 | `fuzz_profile` | profile envelopes, and plaintext sealed with the right key | accepted profiles round-trip |
-| `fuzz_device_raw` | a fresh gateway session | |
-| `fuzz_device_session` | a gateway after a real handshake | |
+| `fuzz_device_raw` | a fresh compute session | |
+| `fuzz_device_session` | a compute after a real handshake | |
 | `fuzz_configurator` | a configurator after a real handshake | |
 | `fuzz_receipt` | receipt files: parse, verify against the demo CA, CSV row (Stage 5) | `verified` exactly when there is no problem; every CSV row is one RFC 4180 record |
 
@@ -1334,7 +1334,7 @@ each fuzz input with the real session keys and feed it in as a valid record.
 The parsers behind the encryption see fully attacker-controlled plaintext.
 
 `common.hpp` holds the shared pieces: the input splitter (`u16` length-prefixed
-frames), the vector gateway identity, and `harness_bug()`, which aborts loudly
+frames), the vector compute identity, and `harness_bug()`, which aborts loudly
 if the harness's own setup fails, so a broken harness can never pass silently.
 
 `make_seeds.py` turns the test vectors into starting inputs, and `smoke.sh`
@@ -1444,7 +1444,7 @@ Technician enters label "TETON:1;ID=3F9A2C;CODE=4821390756;"
 1. **Configurator:** `ConfiguratorSession::start` → `derive_secrets` (scrypt) →
    `Prover::start` (random x, shareP) → `client_hello` = **M1** →
    `central_send` splits it into chunks.
-2. **Gateway:** `peripheral_recv` reassembles → `DeviceSession::handle` →
+2. **Compute:** `peripheral_recv` reassembles → `DeviceSession::handle` →
    `parse_to_device` → `on_hello`:
    lockout check → `spake2plus::respond` (random y, shareV, Z, V, keys) →
    failures+1 saved → **M2** (shareV + certificate) and **M3** (signature over
@@ -1454,12 +1454,12 @@ Technician enters label "TETON:1;ID=3F9A2C;CODE=4821390756;"
 4. **Configurator, M3:** verify signature over TH2 → `equal_ct(confirmV)` →
    build **M4** → TH over M1..M4 → `SessionKeys::derive` → `SecureChannel`.
    Returns `SendBytes{M4}`. State: `AwaitAuthOk`.
-5. **Gateway, M4:** `on_confirm` → `equal_ct(confirmP)` → failures = 0 saved →
+5. **Compute, M4:** `on_confirm` → `equal_ct(confirmP)` → failures = 0 saved →
    same TH and keys → seal `auth_ok`. State: `Ready`.
 6. **Configurator:** `auth_ok` → `Authenticated`. State: `Ready`.
-7. `request_scan` → gateway `RequestEvent{Scan}` → `reply_networks` →
+7. `request_scan` → compute `RequestEvent{Scan}` → `reply_networks` →
    `NetworksEvent`.
-8. `request_set_wifi` → gateway validates → `RequestEvent{SetWifi}` → agent
+8. `request_set_wifi` → compute validates → `RequestEvent{SetWifi}` → agent
    joins Wi-Fi (Stage 3) → `reply_status("connecting")`, then `reply_result`
    (signed over TH) → configurator verifies → `ResultEvent{SignedResult}`, kept
    as the receipt.
@@ -1512,10 +1512,10 @@ These are documented in `docs/PROTOCOL.md` §14 and are intentional for the demo
   means this alone cannot be used to steal Wi-Fi credentials, but it does let
   anyone mint certificates.
 * **Software device keys.** The device key and SPAKE2+ record are files.
-  Someone with root on a gateway can copy them, impersonate that gateway, and
+  Someone with root on a compute can copy them, impersonate that compute, and
   recover its code by brute force (about 10^13 SHA-256 operations: feasible on
   GPUs, per device). Production should use a TPM or secure element.
-* **Label holders can provision.** Anyone holding a gateway's label can point
+* **Label holders can provision.** Anyone holding a compute's label can point
   it at a network of their choice. Authorising technicians (tickets, roles) is
   out of scope for v1.
 * **No FIPS 140-3.** SPAKE2+ is not a NIST-approved scheme; this was a
@@ -1536,10 +1536,10 @@ These are documented in `docs/PROTOCOL.md` §14 and are intentional for the demo
 * **No CET enforcement for x86 builds made on Debian 13.** Its C library
   startup files carry no IBT / SHSTK property, so the kernel does not enforce
   CET for those binaries; Keymaker's code still has the landing pads. Ubuntu
-  24.04 x86 builds get both. (The gateway target, a Pi 5, is arm64.)
+  24.04 x86 builds get both. (The compute target, a Pi 5, is arm64.)
 * **No BTI enforcement for arm64 builds made on Ubuntu 24.04.** Its C library
   startup files lack the BTI property, so the kernel does not enforce BTI for
-  those binaries (PAC still works). Builds on Debian 13, the gateway's OS, get
+  those binaries (PAC still works). Builds on Debian 13, the compute's OS, get
   both. See §16.2.
 * **Padding costs airtime.** It roughly doubled the bytes of a session (342
   chunks at MTU 23 instead of 179). At the recommended MTU 517 that is about
@@ -1547,15 +1547,15 @@ These are documented in `docs/PROTOCOL.md` §14 and are intentional for the demo
 
 ---
 
-## 20. The gateway agent (Stage 3)
+## 20. The compute agent (Stage 3)
 
-`docs/GATEWAY.md` is the design (what the gateway does and why); this section
-explains how the code is put together. Directory `gateway/`:
+`docs/COMPUTE.md` is the design (what the compute does and why); this section
+explains how the code is put together. Directory `compute/`:
 
 ```
-gateway/include/keymaker/gateway/  agent.hpp, state.hpp, files.hpp   (no GLib)
-gateway/src/                       agent.cpp, files.cpp                (no GLib)
-gateway/glib/                      bluez, nm, status, regdomain, glib helpers, main.cpp
+compute/include/keymaker/compute/  agent.hpp, state.hpp, files.hpp   (no GLib)
+compute/src/                       agent.cpp, files.cpp                (no GLib)
+compute/glib/                      bluez, nm, status, regdomain, glib helpers, main.cpp
 packaging/                         systemd, sysusers, D-Bus, polkit, bluetoothd config, CPack
 tests/hw/                          demo identity installer, Python BLE test client
 ```
@@ -1563,7 +1563,7 @@ tests/hw/                          demo identity installer, Python BLE test clie
 ### 20.1 The same split as the core, one level up
 
 The core's sessions are sans-IO: bytes in, events out. The agent repeats that
-for the whole gateway. `gateway::Agent` takes **events** (`on_connected`,
+for the whole compute. `compute::Agent` takes **events** (`on_connected`,
 `on_write`, `on_disconnected`, `on_scan_result`, `on_wifi_result`,
 `on_connectivity`, `on_timer`, `reset`) and returns **actions**:
 
@@ -1575,11 +1575,11 @@ using Action = std::variant<Notify, Disconnect, SetAdvertising, SetBluetooth, Re
 It never touches D-Bus, files directly (only through the `AttemptStore` and
 `StateStore` interfaces) or the clock (time comes in as `Clock{mono_ms,
 unix_s}`). That is why all of its behaviour is tested in CI without a radio
-(`tests/unit/test_gateway.cpp`): the test drives a real `ConfiguratorSession`
+(`tests/unit/test_compute.cpp`): the test drives a real `ConfiguratorSession`
 through real chunking and plays BlueZ and NetworkManager itself by reading
 the actions and answering them.
 
-The daemon (`gateway/glib/main.cpp`) is the only place where the two meet:
+The daemon (`compute/glib/main.cpp`) is the only place where the two meet:
 
 ```cpp
 void run(Actions actions) {
@@ -1604,7 +1604,7 @@ bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) overri
   it returns `accepted = false`; `info()` answers it with `"state":"busy"`.
 * **Advertising** is switched off when a session starts and back on when it
   ends without provisioning (if the setup window is still open), so other
-  configurators do not even find a busy gateway.
+  configurators do not even find a busy compute.
 * **Requests.** `scan` → `RequestScan`; `set_wifi` → `status: connecting`, then
   `ApplyWifi` with the credentials *moved* out of the request, so the agent
   keeps no copy of the password; `get_result` → the last result, re-signed;
@@ -1648,15 +1648,15 @@ bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) overri
   runs (`end_session` repeats the check when a session ends), turning
   advertising and Bluetooth off; `allow_pairing()` and `on_connected()`
   refuse everything while it is closed. `open_setup_window()` does nothing
-  once provisioned: only `reset()` returns a gateway to setup.
+  once provisioned: only `reset()` returns a compute to setup.
 * **Offline.** In `provisioned`, `on_connectivity(false)` records when the
   connection went down; `on_timer` moves to `offline` after the retry window;
   `on_connectivity(true)` moves back.
 * **Reset** ends any session, asks for Keymaker's connection (and a pending
-  one) to be deleted, clears the state, keeps the attempt counter (GATEWAY.md
+  one) to be deleted, clears the state, keeps the attempt counter (COMPUTE.md
   §14 Q5) and opens the setup window: Bluetooth and advertising back on.
 * **Start** fails if the state file is damaged: the daemon exits instead of
-  guessing "unprovisioned" and advertising on a provisioned gateway.
+  guessing "unprovisioned" and advertising on a provisioned compute.
 
 ### 20.3 Files (`files.cpp`)
 
@@ -1675,7 +1675,7 @@ bool on_write(const std::string& device, ByteView chunk, std::size_t mtu) overri
   is wiped after decoding. The record is validated by
   `VerifierRecord::from_bytes` (w0 < n, L on the curve).
 
-### 20.4 The adapters (`gateway/glib/`)
+### 20.4 The adapters (`compute/glib/`)
 
 GLib's C API is used only here, through owning pointers in `glib.hpp`
 (`ObjectPtr<T>`, `VariantPtr`, `ErrorPtr`, `CharPtr`, `NodeInfoPtr`), the same
@@ -1736,14 +1736,14 @@ idea as `ossl.hpp`. Pointer/length interop is fenced in three helpers
 ### 20.5 Packaging (`packaging/`)
 
 The service runs as `keymaker` with `CAP_NET_ADMIN` only and the systemd
-sandbox listed in GATEWAY.md §9. polkit allows that user four NetworkManager
+sandbox listed in COMPUTE.md §9. polkit allows that user four NetworkManager
 actions and starting one unit; the D-Bus policy lets it own its name and lets
 the `keymaker` / `keymaker-admin` groups read the status and reset. A
 `bluetooth.service` drop-in starts bluetoothd with Keymaker's own config
 (Secure Connections on, LE only, no MIDI plugin, 16-byte keys) instead of editing the bluez
 package's file. `ConditionPathExists` keeps the service from starting (and
 restart-looping) before an identity is installed. CPack builds two packages
-from one tree, as two install components: `teton-gateway` (all of the above,
+from one tree, as two install components: `teton-compute` (all of the above,
 plus a common demo identity that `postinst` copies into
 `/var/lib/keymaker/identity/` when none is there) and `keymaker` (architecture
 `all`: the Python test configurator as `keymaker-provision`, with the Python
@@ -1754,15 +1754,15 @@ each `.deb` from the build host's package versions.
 
 The adapters talk to real bluetoothd and NetworkManager, so CI compiles,
 lints and links them but cannot run them. What CI *can* run is the hardware
-test client against the real agent: `tests/sim/sim_gateway.cpp` drives
-`gateway::Agent` over the simulated link with a fake NetworkManager, and the
-`Gateway.PythonConfiguratorOverSim` ctest has `tests/hw/provision.py --sim`
+test client against the real agent: `tests/sim/sim_compute.cpp` drives
+`compute::Agent` over the simulated link with a fake NetworkManager, and the
+`Compute.PythonConfiguratorOverSim` ctest has `tests/hw/provision.py --sim`
 provision it (wrong password, then right, signed results verified). So the
-Python client is known to agree with the agent before the Pis are involved. GATEWAY.md §12.1 is the test
+Python client is known to agree with the agent before the Pis are involved. COMPUTE.md §12.1 is the test
 procedure; the points it must settle are: SAE on a WPA2/WPA3 network through
 a `wpa-psk` profile, the busy behaviour against a second real central, and
 the reset. Bonding (§14 Q4) is settled: the first Pi run showed Linux refuses
-pairing from a configurator that asks to bond while the gateway is not
+pairing from a configurator that asks to bond while the compute is not
 bondable, so `Bluez::set_powered` now makes the adapter bondable (no
 timeout), `remove_devices()` deletes paired devices at startup, and
 `RemoveDevice()` still runs at every disconnection. The provisioning run
@@ -1778,18 +1778,18 @@ and only then powers off; a reset during the delay cancels it.
 Full design: `docs/CONFIGURATOR.md`. The parts, in the order a job uses them:
 
 * **`Radio` / `Connection`** (`cli/include/keymaker/cli/radio.hpp`): find a
-  gateway by ID, connect and pair, move chunks, read INFO. `SimRadio` wraps
+  compute by ID, connect and pair, move chunks, read INFO. `SimRadio` wraps
   the simulated link; a "scan" there is a connection that writes nothing, so
-  the simulated gateways treat such connections as probes. `BluezRadio`
+  the simulated computes treat such connections as probes. `BluezRadio`
   (`cli/bluez/bluez_radio.cpp`) is the real one: a private D-Bus connection
   and `GMainContext`, every call asynchronous (bluetoothd calls our agent
-  during `Pair`), and an agent that accepts Just Works only for the gateway
+  during `Pair`), and an agent that accepts Just Works only for the compute
   being provisioned.
 * **`Engine`** (`cli/src/engine.cpp`): `run()` is five steps, each a small
   function: `find`, `open_session` (connect, INFO `busy` check, handshake
   through `ConfiguratorSession`), `pick_network`, `join` (password,
   `set_wifi`, signed result, retry loop), and `Session::finish` (wait for
-  `bye`). Without `bye`, `confirm_after_lost_link` reconnects: a gateway
+  `bye`). Without `bye`, `confirm_after_lost_link` reconnects: a compute
   still advertising gets `get_result` and `finish`; one that is gone most
   likely committed (success, not confirmed). Core errors become catalogue
   codes in `from_error` / `from_device_error`; the engine adds no protocol
@@ -1817,10 +1817,10 @@ profiles are designed (CONFIGURATOR §9.1) but left out of the code to keep the
 demo simple.
 
 * **Engine** (`cli/src/engine.cpp`): `pick_network` emits `NetworkSeen` when
-  a network given in advance is in the gateway's scan, which the wizard shows
+  a network given in advance is in the compute's scan, which the wizard shows
   instead of a question.
 * **`--loop`** (`run_jobs` in `cli/main.cpp`): trust anchor, radio and engine
-  are created once; `next_label` and `report_outcome` run per gateway, and
+  are created once; `next_label` and `report_outcome` run per compute, and
   `make_job` builds each job from the options. A failure is shown and the
   batch goes on; the summary decides the exit code.
 * **Files**: `write_new_file` (`O_EXCL | O_NOFOLLOW`, then `fsync`) writes
@@ -1849,7 +1849,7 @@ Full design: `docs/CONFIGURATOR.md` §10 (GUI) and `docs/RELEASE.md`
   `finished`, `log`), and turns the answers back into JSON lines. The GTK
   `Window` implements that interface with one `Gtk.Stack` page per state.
   The split is what makes `Gui.Driver` possible: the same driver runs against
-  the real `keymaker` and gateway agent with a scripted UI, without a display.
+  the real `keymaker` and compute agent with a scripted UI, without a display.
 * **No threads.** `Gio.Subprocess` starts `keymaker` with pipes (stderr
   merged), `Gio.DataInputStream.read_line_async` reads one line at a time on
   the GTK main loop, and `wait_async` reports the exit. The job ends when both
@@ -1859,9 +1859,9 @@ Full design: `docs/CONFIGURATOR.md` §10 (GUI) and `docs/RELEASE.md`
   each field is cleared as soon as its answer is sent; `build_command` never
   puts one on the command line (the driver test checks argv). Python cannot
   wipe its string copies, which is documented as the GUI's one weaker point.
-* **Modes.** One gateway (default) or batch (`--batch`, or the switch): the
-  result page shows Close / Try again, or Next gateway / Done with a tally.
-  An online gateway whose receipt could not be saved (`receipt_error`) shows
+* **Modes.** One compute (default) or batch (`--batch`, or the switch): the
+  result page shows Close / Try again, or Next compute / Done with a tally.
+  An online compute whose receipt could not be saved (`receipt_error`) shows
   ⚠ and is counted separately, never as a plain success, and is not offered
   Try again.
 * **Packaging** (`packaging/CMakeLists.txt`): the `configurator` CMake
@@ -1874,8 +1874,58 @@ Full design: `docs/CONFIGURATOR.md` §10 (GUI) and `docs/RELEASE.md`
   `ci.yml` runs as a reusable workflow; `publish` counts the files (8 `.deb`,
   1 Arch, 9 SBOMs), writes `SHA256SUMS` and attests every file with Sigstore
   build provenance. The owner adds the draft-release step (RELEASE.md §1.1).
-* **SBOMs** (`scripts/make-sbom.py`) read either a `.deb` (`dpkg-deb`) or an
+* **SBOMs** (`scripts/make-sbom.py`, SPDX 3.0.1 JSON-LD since 2026-11-30: one
+  `CreationInfo`, an `SpdxDocument` holding a build `software_Sbom`, `dependsOn`
+  as `LifecycleScopedRelationship` with scope runtime or build,
+  `hasOptionalDependency`, licences as `simplelicensing_LicenseExpression`; a
+  package that is both a runtime dependency and a build input is one element;
+  CI validates each file with `spdx3-validate`) read either a `.deb` (`dpkg-deb`) or an
   Arch package (`.PKGINFO` through `bsdtar`), and record runtime, optional
   (Recommends / optdepends) and build-time dependencies with the versions on
   the build machine.
 
+
+## 24. Risk-register fixes (2026-11-30)
+
+The owner asked for the risks in `docs/SECURITY_MODEL.md` §11 to be fixed,
+deciding four of them: the setup code on a removable card (R16), technician
+certificates designed only (R2, R4), network requirements with 802.1X EAP-TLS
+designed only (R17), and codes never kept (R11). The rest followed the register.
+
+* **802.1X EAP-TLS (R17)** was built, then taken out again on the owner's
+  decision the same day: it is specified in PROTOCOL §17 and not in the code.
+  What stays for R17 are the site network requirements (COMPUTE.md §5.6).
+  `Vectors.SetWifiMessageMatchesThePythonReference`, added with it, stays: it
+  checks the C++ `set_wifi` encoder against the Python reference byte for byte.
+* **Setup card (R16).** `factory personalize` writes `device-label.txt`
+  (`TETON:1;ID=…;`, for the compute) and `setup-card.txt` (the code, for the
+  removable card). `Label::parse` recognises the ID-only form and answers
+  "scan the setup card"; the wizard and GUI prompts say "setup card".
+* **Codes never kept (R11).** Nothing new to store: the factory's output text
+  says to delete the directory once both are printed.
+* **Keys made on the compute (R18).** `factory::certificate_request()` builds a
+  PKCS#10 request for `Teton-<ID>` (serialNumber = ID) signed by any key,
+  including one held by a provider. `compute::enroll()` (in the compute
+  library, so tests reach it) makes a key or loads one by URI, refuses a
+  directory that already has an identity, writes `device.key` or
+  `device.key.uri` and `device-id`, and returns the request;
+  `keymaker-compute enroll` wraps it and hands the files to the `keymaker`
+  user. `factory::personalize_request()` checks the request's own signature
+  (proof of possession), the P-256 key and the ID, then issues the certificate
+  with the same profile as before; the returned identity has no key.
+* **Keys in a TPM or token (R5).** `crypto::EcKey::from_store_uri()` opens any
+  OpenSSL store URI with `UI_null()`, so a key needing a PIN fails instead of
+  prompting. `load_identity()` uses `device.key.uri` when there is no
+  `device.key`. `DeviceIdentity::from_key()` now refuses a key that does not
+  belong to the certificate (`EVP_PKEY_eq`), for both paths: with R18 the two
+  arrive separately, and a mismatch should stop the agent at start rather than
+  fail every session at the configurator.
+* **Hardening audit (R19).** `packaging/compute/keymaker-compute-audit`
+  (bash, shellcheck-clean, read-only) prints ok / WARN / RISK per check
+  (COMPUTE.md §7.2) and exits 1 on any RISK.
+* **Release gate (R21).** The `publish` job runs in the `release` environment;
+  with required reviewers set (RELEASE.md §1.3) it waits for the owner.
+* **Tests closing assurance gaps.** `Spake2Plus.TheVerifierShareIsFreshEveryRun`
+  (G6); `Receipts.ResultsAndExportsCarryOnlyTechnicalFields` (R20) fails when
+  a result field or CSV column is added without review.
+* **Wording.** The `not_found` message no longer suggests a setup button (R4).

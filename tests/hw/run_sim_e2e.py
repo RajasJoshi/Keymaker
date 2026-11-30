@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """End-to-end test without radios: the Python configurator (provision.py, built
-on the independent Python reference) provisions the real C++ gateway agent
-running in keymaker_sim_gateway over the simulated BLE link.
+on the independent Python reference) provisions the real C++ compute agent
+running in keymaker_sim_compute over the simulated BLE link.
 
-  tests/hw/run_sim_e2e.py build/<preset>/tests/keymaker_sim_gateway
+  tests/hw/run_sim_e2e.py build/<preset>/tests/keymaker_sim_compute
 
 Registered as a ctest. Proves the hardware test client and the agent agree
 before anyone powers up a Pi: handshake, certificate, scan, a wrong Wi-Fi
 password with a signed failure, the right one with a signed success, bye, and
-the gateway left provisioned. Exit code 0 on success.
+the compute left provisioned. Exit code 0 on success.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import provision  # noqa: E402
 
-PSK = "Sim-Wifi-Pass-01"  # demo value, passed to the gateway through the environment
+PSK = "Sim-Wifi-Pass-01"  # demo value, passed to the compute through the environment
 
 
 def main() -> int:
@@ -36,7 +36,7 @@ def main() -> int:
     try:
         line = gw.stdout.readline() if gw.stdout else ""
         if not line.startswith("PORT "):
-            print(f"sim gateway did not start: {line!r}", file=sys.stderr)
+            print(f"sim compute did not start: {line!r}", file=sys.stderr)
             return 1
         args = argparse.Namespace(sim=int(line.split()[1]), label="TETON:1;ID=3F9A2C;CODE=4821390756;",
                                   ca=str(ROOT / "demo/pki/teton-demo-root-ca.crt"), ssid="StMarys-Devices",
@@ -47,9 +47,9 @@ def main() -> int:
             return 1
         code = gw.wait(timeout=30)
         if code != 0:
-            print(f"sim gateway exit code {code}: not provisioned", file=sys.stderr)
+            print(f"sim compute exit code {code}: not provisioned", file=sys.stderr)
             return 1
-        print("OK: Python configurator provisioned the C++ gateway agent over the simulated link")
+        print("OK: Python configurator provisioned the C++ compute agent over the simulated link")
         return 0
     except provision.Fail as e:
         print(f"FAILED: {e}", file=sys.stderr)

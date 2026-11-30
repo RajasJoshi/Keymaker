@@ -1,6 +1,6 @@
-// The gateway's status service (ARCHITECTURE §3, GATEWAY.md §8) on a private
+// The compute's status service (ARCHITECTURE §3, COMPUTE.md §8) on a private
 // D-Bus session bus: run under `dbus-run-session` (see tests/CMakeLists.txt).
-// Checks the properties a gateway application reads and who may call Reset().
+// Checks the properties a compute application reads and who may call Reset().
 
 #include "glib.hpp"
 #include "status.hpp"
@@ -13,8 +13,8 @@
 #include <unistd.h>
 
 using namespace keymaker;
-using namespace keymaker::gateway;
-using namespace keymaker::gateway::glib;
+using namespace keymaker::compute;
+using namespace keymaker::compute::glib;
 namespace fs = std::filesystem;
 
 namespace {
@@ -78,14 +78,14 @@ void wait_for_name(GDBusConnection* client) {
 
 } // namespace
 
-TEST(GatewayDbus, OnlyRootOrTheAdminGroupMayReset) {
+TEST(ComputeDbus, OnlyRootOrTheAdminGroupMayReset) {
     EXPECT_TRUE(may_reset(0));
     if (::getuid() != 0) {
         EXPECT_FALSE(may_reset(::getuid())) << "a test user is not in keymaker-admin";
     }
 }
 
-TEST(GatewayDbus, StatusPropertiesStateFileAndResetPermission) {
+TEST(ComputeDbus, StatusPropertiesStateFileAndResetPermission) {
     ASSERT_NE(std::getenv("DBUS_SESSION_BUS_ADDRESS"), nullptr) << "run under dbus-run-session";
     const ObjectPtr<GDBusConnection> service_bus = new_session_connection();
     const ObjectPtr<GDBusConnection> client = new_session_connection();
@@ -102,7 +102,7 @@ TEST(GatewayDbus, StatusPropertiesStateFileAndResetPermission) {
                                 .last_result = std::nullopt});
     wait_for_name(client.get());
 
-    // The properties a gateway application reads (ARCHITECTURE §3.2).
+    // The properties a compute application reads (ARCHITECTURE §3.2).
     const Reply all =
         call(client.get(), "org.freedesktop.DBus.Properties", "GetAll", g_variant_new("(s)", kStatusInterface));
     ASSERT_TRUE(all.value) << message(all.error.get());
@@ -137,7 +137,7 @@ TEST(GatewayDbus, StatusPropertiesStateFileAndResetPermission) {
         ASSERT_FALSE(reset.value);
         const CharPtr remote(g_dbus_error_get_remote_error(reset.error.get()));
         EXPECT_STREQ(remote.get(), "org.freedesktop.DBus.Error.AccessDenied");
-        EXPECT_EQ(events.resets, 0) << "an unauthorised caller must not reset the gateway";
+        EXPECT_EQ(events.resets, 0) << "an unauthorised caller must not reset the compute";
     }
     // OpenSetupWindow(): privileged in the same way.
     const Reply open = call(client.get(), kStatusInterface, "OpenSetupWindow", nullptr);

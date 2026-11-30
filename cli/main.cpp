@@ -3,10 +3,10 @@
 //   keymaker                       guided wizard: scan the label, pick or confirm
 //                                  the network, type the password
 //   keymaker --json                the same engine as JSON Lines on stdin/stdout
-//   keymaker --loop                one gateway after another
+//   keymaker --loop                one compute after another
 //   keymaker verify-receipts       re-check receipts offline with the CA only
 //   keymaker export-csv            receipts as a verified CSV handover sheet
-//   keymaker factory personalize   a new identity for one gateway (PROVISIONING §1.1)
+//   keymaker factory personalize   a new identity for one compute (PROVISIONING §1.1)
 //
 // Secrets never come from arguments or the environment (other local users can
 // read both through /proc): the label and the Wi-Fi password are typed, or
@@ -15,8 +15,8 @@
 #include "keymaker/cli/catalogue.hpp"
 #include "keymaker/cli/engine.hpp"
 #include "keymaker/cli/receipts.hpp"
+#include "keymaker/compute/files.hpp"
 #include "keymaker/factory.hpp"
-#include "keymaker/gateway/files.hpp"
 
 #ifdef KEYMAKER_HAVE_BLUEZ
 #include "bluez/bluez_radio.hpp"
@@ -166,18 +166,18 @@ class WizardUi final : public Ui {
                 } else if constexpr (std::is_same_v<T, Found>) {
                     out(" found\n");
                 } else if constexpr (std::is_same_v<T, Authenticating>) {
-                    out("  Checking it is a genuine Teton gateway ...");
+                    out("  Checking it is a genuine Teton compute ...");
                 } else if constexpr (std::is_same_v<T, Authenticated>) {
                     out(" ok\n");
                 } else if constexpr (std::is_same_v<T, NetworkSeen>) {
-                    out("  The gateway can see " + ev.ssid + " (" + std::string(signal_word(ev.signal)) +
+                    out("  The compute can see " + ev.ssid + " (" + std::string(signal_word(ev.signal)) +
                         " signal).\n");
                 } else if constexpr (std::is_same_v<T, Connecting>) {
                     out("  Connecting to " + ev.ssid + " ...\n");
                 } else if constexpr (std::is_same_v<T, WifiFailed>) {
                     (void)ev; // shown by retry()
                 } else {
-                    out("  The connection dropped before the gateway confirmed. Reconnecting ...\n");
+                    out("  The connection dropped before the compute confirmed. Reconnecting ...\n");
                 }
             },
             e);
@@ -185,10 +185,10 @@ class WizardUi final : public Ui {
 
     std::optional<std::string> choose_network(const std::vector<Network>& networks) override {
         if (networks.empty()) {
-            out("\n  The gateway sees no networks.\n");
+            out("\n  The compute sees no networks.\n");
             return std::nullopt;
         }
-        out("\n  The gateway can see:\n");
+        out("\n  The compute can see:\n");
         for (std::size_t i = 0; i < networks.size(); ++i) {
             const Network& n = networks.at(i);
             out("    " + std::to_string(i + 1) + ") " + n.ssid + "  (" + std::string(signal_word(n.signal)) + ", " +
@@ -373,7 +373,7 @@ Result<cert::TrustAnchor> load_anchor(const fs::path& ca) {
     return cert::TrustAnchor::from_pem(*pem);
 }
 
-/// A failure before any gateway was reached (no radio...).
+/// A failure before any compute was reached (no radio...).
 void report_error(bool json, std::string_view code, const std::string& text) {
     if (json) {
         emit(Json{{"event", "failed"}, {"code", code}, {"message", text}});
@@ -429,8 +429,8 @@ LabelInput next_label(const Options& o, bool first) {
         }
     }
     for (;;) {
-        out(first ? "Scan the gateway label, or type ID and code (3F9A2C 12345-67890):  "
-                  : "Scan the next label, or press Enter to stop:  ");
+        out(first ? "Scan the setup card, or type ID and code (3F9A2C 12345-67890):  "
+                  : "Scan the next setup card, or press Enter to stop:  ");
         auto line = read_secret_line();
         if (!line || line->view().empty()) {
             return in;
@@ -503,7 +503,7 @@ JobResult report_outcome(const Options& o, const Outcome& result, const std::str
         }
         out(saved ? "  Receipt saved: " + saved->string() + "\n"
                   : "  ✘ Could not save the receipt: " + saved.error().message() +
-                        "\n    The gateway is online, but there is no receipt to prove it.\n");
+                        "\n    The compute is online, but there is no receipt to prove it.\n");
     }
     if (!saved) {
         return JobResult::NoReceipt;
@@ -524,7 +524,7 @@ int run_jobs(const Options& o) {
         return kExitUsage;
     }
     if (!o.json) {
-        out("keymaker: Wi-Fi setup for Teton gateways\n");
+        out("keymaker: Wi-Fi setup for Teton computes\n");
     }
     auto radio = make_radio(o);
     if (!radio) {
@@ -753,11 +753,55 @@ Result<std::string> allocate_id(const fs::path& counter) {
     return std::string(id.data());
 }
 
+/// Write one identity directory: what goes onto the compute, the device label
+/// (ID only) and the setup card (the code, printed once, R16 / R11).
+int write_identity(const factory::Identity& ident, const fs::path& out_dir) {
+    const fs::path dir = out_dir / ident.device_id;
+    std::error_code ec;
+    if (!fs::create_directories(dir, ec) || ec) {
+        err("keymaker: " + dir.string() + " already exists or cannot be created\n");
+        return kExitFailed;
+    }
+    fs::permissions(dir, fs::perms::owner_all, ec);
+    const Secret qr = ident.setup_card();
+    const Secret human(ident.setup_code.formatted()); // named: views below must not outlive it
+    const std::string id_line = ident.device_id + "\n";
+    const std::string device_label = ident.device_label() + "\nTeton-" + ident.device_id + "\n";
+    SecureBytes card;
+    for (const std::string_view part : {qr.view(), std::string_view("\n"), human.view(), std::string_view("\n")}) {
+        card.insert(card.end(), part.begin(), part.end());
+    }
+    std::vector<std::tuple<const char*, ByteView, unsigned>> files{{"device-id", as_bytes(id_line), 0600},
+                                                                   {"device.crt", as_bytes(ident.cert_pem), 0644},
+                                                                   {"verifier.json", ident.verifier_json, 0600},
+                                                                   {"device-label.txt", as_bytes(device_label), 0644},
+                                                                   {"setup-card.txt", card, 0600}};
+    if (!ident.key_pem.empty()) {
+        files.emplace_back("device.key", ident.key_pem, 0600);
+    }
+    for (const auto& [name, data, mode] : files) {
+        if (auto w = compute::atomic_write(dir / name, data, mode); !w) {
+            err("keymaker: " + w.error().message() + "\n");
+            return kExitFailed;
+        }
+    }
+    const std::string copy = ident.key_pem.empty() ? "device-id, device.crt and verifier.json" // R18: key stays put
+                                                   : "device-id, device.crt, device.key and verifier.json";
+    out("Teton-" + ident.device_id + ": identity written to " + dir.string() + "\n" + "  Copy " + copy +
+        " to the compute's\n"
+        "  /var/lib/keymaker/identity/ (owner keymaker, mode 0600). Print device-label.txt onto the label\n"
+        "  that stays on the compute (ID only) and setup-card.txt onto the removable setup card that ships\n"
+        "  with it (PROTOCOL §10). Keymaker keeps no copy of the code: delete " +
+        dir.string() + " from this station\n  once both are printed.\n");
+    return kExitOk;
+}
+
 int factory_personalize(std::span<char*> args) {
     std::optional<fs::path> ca_cert;
     std::optional<fs::path> ca_key;
     std::optional<std::string> device_id;
     std::optional<fs::path> counter;
+    std::optional<fs::path> csr;
     fs::path out_dir = ".";
     std::uint32_t days = 3650;
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -773,6 +817,8 @@ int factory_personalize(std::span<char*> args) {
             device_id = value();
         } else if (a == "--counter") {
             counter = value();
+        } else if (a == "--csr") {
+            csr = value();
         } else if (a == "--out") {
             auto v = value();
             if (!v) {
@@ -793,8 +839,10 @@ int factory_personalize(std::span<char*> args) {
             return kExitUsage;
         }
     }
-    if (!ca_cert || !ca_key || (device_id.has_value() == counter.has_value())) {
-        err("usage: keymaker factory personalize --ca-cert FILE --ca-key FILE (--device-id ID | --counter FILE)\n"
+    const int sources = int{device_id.has_value()} + int{counter.has_value()} + int{csr.has_value()};
+    if (!ca_cert || !ca_key || sources != 1) {
+        err("usage: keymaker factory personalize --ca-cert FILE --ca-key FILE\n"
+            "                                    (--csr FILE | --device-id ID | --counter FILE)\n"
             "                                    [--out DIR] [--validity-days N]\n");
         return kExitUsage;
     }
@@ -810,6 +858,20 @@ int factory_personalize(std::span<char*> args) {
         err("keymaker: " + ca.error().message() + "\n");
         return kExitFailed;
     }
+    if (csr) {
+        // R18: the compute made its own key (keymaker-compute enroll); only its request is here.
+        auto request = read_text(*csr);
+        if (!request) {
+            err("keymaker: cannot read " + csr->string() + "\n");
+            return kExitFailed;
+        }
+        auto ident = factory::personalize_request(*ca, *request, unix_now(), days);
+        if (!ident) {
+            err("keymaker: " + ident.error().message() + "\n");
+            return kExitFailed;
+        }
+        return write_identity(*ident, out_dir);
+    }
     if (counter) {
         auto id = allocate_id(*counter);
         if (!id) {
@@ -818,42 +880,15 @@ int factory_personalize(std::span<char*> args) {
         }
         device_id = *id;
     }
+    if (!device_id) {
+        return kExitUsage; // unreachable: exactly one of --csr, --device-id, --counter was given
+    }
     auto ident = factory::personalize(*ca, *device_id, unix_now(), days);
     if (!ident) {
         err("keymaker: " + ident.error().message() + "\n");
         return kExitFailed;
     }
-    const fs::path dir = out_dir / ident->device_id;
-    std::error_code ec;
-    if (!fs::create_directories(dir, ec) || ec) {
-        err("keymaker: " + dir.string() + " already exists or cannot be created\n");
-        return kExitFailed;
-    }
-    fs::permissions(dir, fs::perms::owner_all, ec);
-    const Secret qr = ident->label_qr();
-    const Secret human(ident->setup_code.formatted()); // named: views below must not outlive it
-    const std::string id_line = ident->device_id + "\n";
-    SecureBytes label;
-    for (const std::string_view part : {qr.view(), std::string_view("\n"), human.view(), std::string_view("\n")}) {
-        label.insert(label.end(), part.begin(), part.end());
-    }
-    for (const auto& [name, data, mode] : std::initializer_list<std::tuple<const char*, ByteView, unsigned>>{
-             {"device-id", as_bytes(id_line), 0600},
-             {"device.crt", as_bytes(ident->cert_pem), 0644},
-             {"device.key", ident->key_pem, 0600},
-             {"verifier.json", ident->verifier_json, 0600},
-             {"label.txt", label, 0600}}) {
-        if (auto w = gateway::atomic_write(dir / name, data, mode); !w) {
-            err("keymaker: " + w.error().message() + "\n");
-            return kExitFailed;
-        }
-    }
-    out("Teton-" + ident->device_id + ": identity written to " + dir.string() + "\n" +
-        "  Copy device-id, device.crt, device.key and verifier.json to the gateway's\n"
-        "  /var/lib/keymaker/identity/ (owner keymaker, mode 0600), print label.txt onto\n"
-        "  its label, then delete " +
-        dir.string() + " from this station.\n");
-    return kExitOk;
+    return write_identity(*ident, out_dir);
 }
 
 // ----------------------------------------------------------------- arguments
@@ -863,7 +898,7 @@ constexpr std::string_view kUsage =
     "                [--hidden] [--receipts DIR] [--ca FILE] [--adapter hciN] [--sim PORT ...]\n"
     "       keymaker verify-receipts [--receipts DIR] [--ca FILE] [--json]\n"
     "       keymaker export-csv [--receipts DIR] [--ca FILE] [--out FILE]\n"
-    "       keymaker factory personalize --ca-cert FILE --ca-key FILE (--device-id ID | --counter FILE)\n"
+    "       keymaker factory personalize --ca-cert FILE --ca-key FILE (--csr FILE | --device-id ID | --counter FILE)\n"
     "                                    [--out DIR] [--validity-days N]\n"
     "       keymaker --version\n"
     "The label and the Wi-Fi password are typed (or sent on stdin with --json), never given as arguments.\n"

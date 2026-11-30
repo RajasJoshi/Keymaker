@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """End-to-end tests of the keymaker binary, without radios.
 
-    run_cli_e2e.py <keymaker> <keymaker_sim_gateway>
+    run_cli_e2e.py <keymaker> <keymaker_sim_compute>
 
-1. JSON mode against the real gateway agent (keymaker_sim_gateway over the
+1. JSON mode against the real compute agent (keymaker_sim_compute over the
    simulated link): label and passwords on stdin, a wrong password first, then
    the right one; checks the events, the exit code, the receipt, and that
    neither the setup code nor any password appears on stdout or in the receipt
    (ARCHITECTURE §2.3: no secrets in events).
 2. factory personalize: a fresh identity (counter-allocated ID), loaded by the
-   sim gateway as the real gateway loads /var/lib/keymaker/identity, then
-   provisioned by keymaker --json with the code from the generated label.txt.
+   sim compute as the real compute loads /var/lib/keymaker/identity, then
+   provisioned by keymaker --json with the code from the generated setup-card.txt;
+   the ID-only device-label.txt is refused with "scan the setup card" (R16).
 3. The wizard refuses secrets in arguments: there is no --label / --psk.
-4. A batch (CONFIGURATOR §9.2): `--loop --json` provisions the demo gateway
+4. A batch (CONFIGURATOR §9.2): `--loop --json` provisions the demo compute
    and the factory-made one in one run, a summary, and no secret on any output.
 5. Receipt audit (§9.3, §9.4): `verify-receipts` passes, then fails on an
    edited copy and on a plain copy (duplicate); `export-csv` writes one
@@ -20,6 +21,9 @@
    file; options without a value are refused.
 6. Batch edges: an unexpected JSON answer fails the batch; a receipt that
    cannot be saved is reported (`receipt_error`, exit 1).
+7. Risk register: the ID-only device label is refused (R16), and factory
+   personalize --csr signs a request without ever seeing the key (R18; the
+   request is made with python3-cryptography when installed).
 """
 import base64
 import csv
@@ -42,13 +46,13 @@ class Failed(Exception):
     pass
 
 
-def start_gateway(sim: str, *extra: str) -> tuple[subprocess.Popen, int]:
+def start_compute(sim: str, *extra: str) -> tuple[subprocess.Popen, int]:
     gw = subprocess.Popen([sim, *extra], stdout=subprocess.PIPE, text=True,
                           env=dict(os.environ, KEYMAKER_SIM_PSK=PSK))
     line = gw.stdout.readline() if gw.stdout else ""
     if not line.startswith("PORT "):
         gw.kill()
-        raise Failed(f"sim gateway did not start: {line!r}")
+        raise Failed(f"sim compute did not start: {line!r}")
     return gw, int(line.split()[1])
 
 
@@ -83,7 +87,7 @@ def drive(keymaker: str, port: int, label: str, receipts: str, passwords: list[s
 
 
 def check_json_mode(keymaker: str, sim: str, tmp: str) -> None:
-    gw, port = start_gateway(sim)
+    gw, port = start_compute(sim)
     try:
         code, events, raw = drive(keymaker, port, DEMO_LABEL, tmp, [WRONG, PSK])
         kinds = [e["event"] for e in events]
@@ -102,7 +106,7 @@ def check_json_mode(keymaker: str, sim: str, tmp: str) -> None:
             if secret in raw or secret in text:
                 raise Failed(f"JSON mode: a secret ({secret[:3]}...) appeared in the output or the receipt")
         if gw.wait(timeout=30) != 0:
-            raise Failed("JSON mode: the gateway did not end provisioned")
+            raise Failed("JSON mode: the compute did not end provisioned")
     finally:
         if gw.poll() is None:
             gw.kill()
@@ -114,23 +118,28 @@ def check_factory(keymaker: str, sim: str, tmp: str) -> tuple[pathlib.Path, str]
     counter = pathlib.Path(tmp) / "counter"
     counter.write_text("7C21E0\n")
     r = subprocess.run([keymaker, "factory", "personalize", "--ca-cert", str(CA_CERT), "--ca-key", str(CA_KEY),
-                        "--counter", str(counter), "--out", str(out)], capture_output=True, text=True, timeout=60)
+                        "--counter", str(counter), "--out", str(out)], capture_output=True, text=True, timeout=60,
+                       check=False)
     if r.returncode != 0:
         raise Failed(f"factory personalize: {r.stderr}")
     ident = out / "7C21E0"
     if counter.read_text().strip() != "7C21E1":
         raise Failed("factory personalize: the counter did not advance")
-    for name, mode in (("device.key", 0o600), ("verifier.json", 0o600), ("label.txt", 0o600)):
+    for name, mode in (("device.key", 0o600), ("verifier.json", 0o600), ("setup-card.txt", 0o600),
+                       ("device-label.txt", 0o644)):
         if (ident / name).stat().st_mode & 0o777 != mode:
             raise Failed(f"factory personalize: {name} is not {oct(mode)}")
-    label, human = (ident / "label.txt").read_text().splitlines()
+    label, human = (ident / "setup-card.txt").read_text().splitlines()
     if human.replace("-", "") not in label:
-        raise Failed("factory personalize: label.txt lines disagree")
+        raise Failed("factory personalize: setup-card.txt lines disagree")
+    device_label = (ident / "device-label.txt").read_text()
+    if "CODE" in device_label or human.replace("-", "") in device_label or "ID=7C21E0;" not in device_label:
+        raise Failed(f"factory personalize: the device label must carry the ID only: {device_label!r}")
     if human in r.stdout or label in r.stdout:
         raise Failed("factory personalize: the setup code was printed")
     if human.replace("-", "") in (ident / "verifier.json").read_text():
         raise Failed("factory personalize: verifier.json holds the code")
-    gw, port = start_gateway(sim, "--identity", str(ident))
+    gw, port = start_compute(sim, "--identity", str(ident))
     try:
         code, events, _ = drive(keymaker, port, label, tmp, [PSK])
         if code != 0 or events[-1]["event"] != "succeeded" or events[-1]["device_id"] != "7C21E0":
@@ -138,20 +147,20 @@ def check_factory(keymaker: str, sim: str, tmp: str) -> tuple[pathlib.Path, str]
     finally:
         if gw.poll() is None:
             gw.kill()
-    print("ok   factory personalize: identity loads on the gateway and provisions with its own label")
+    print("ok   factory personalize: identity loads on the compute and provisions with its own label")
     return ident, label
 
 
 def check_no_secret_arguments(keymaker: str) -> None:
     for flag in ("--label", "--psk", "--code"):
-        r = subprocess.run([keymaker, flag, "x"], capture_output=True, text=True, timeout=10)
+        r = subprocess.run([keymaker, flag, "x"], capture_output=True, text=True, timeout=10, check=False)
         if r.returncode != 2:
             raise Failed(f"{flag} was accepted as an argument")
     print("ok   secrets are refused as arguments")
 
 
 def run(cmd: list[str], stdin: str = "") -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120)
+    return subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=120, check=False)
 
 
 def no_secrets(where: str, *texts: str) -> None:
@@ -163,8 +172,8 @@ def no_secrets(where: str, *texts: str) -> None:
 
 def check_loop(keymaker: str, sim: str, tmp: str, ident: pathlib.Path, factory_label: str) -> pathlib.Path:
     receipts = pathlib.Path(tmp) / "loop-receipts"
-    gw1, port1 = start_gateway(sim)
-    gw2, port2 = start_gateway(sim, "--identity", str(ident))
+    gw1, port1 = start_compute(sim)
+    gw2, port2 = start_compute(sim, "--identity", str(ident))
     try:
         p = subprocess.Popen([keymaker, "--json", "--loop", "--ssid", "StMarys-Devices", "--security", "wpa2",
                               "--sim", str(port1), "--sim", str(port2), "--ca", str(CA_CERT),
@@ -202,12 +211,12 @@ def check_loop(keymaker: str, sim: str, tmp: str, ident: pathlib.Path, factory_l
         no_secrets("--loop", "".join(raw), stderr)
         for g in (gw1, gw2):
             if g.wait(timeout=30) != 0:
-                raise Failed("--loop: a gateway did not end provisioned")
+                raise Failed("--loop: a compute did not end provisioned")
     finally:
         for g in (gw1, gw2):
             if g.poll() is None:
                 g.kill()
-    print("ok   --loop: two gateways in one run, summary, no secrets")
+    print("ok   --loop: two computes in one run, summary, no secrets")
     return receipts
 
 
@@ -218,7 +227,7 @@ def check_receipts(keymaker: str, tmp: str, receipts: pathlib.Path) -> None:
     if ok.returncode != 0 or oks != 2 or "All 2 receipts verified" not in ok.stdout:
         raise Failed(f"verify-receipts: exit {ok.returncode}: {ok.stdout} {ok.stderr}")
 
-    original = sorted(receipts.glob("3F9A2C-*.json"))[0]
+    original = min(receipts.glob("3F9A2C-*.json"))
     edited = json.loads(original.read_text())
     body = json.loads(base64.b64decode(edited["body"]))
     body["ip"] = "10.66.6.6"
@@ -256,7 +265,7 @@ def check_receipts(keymaker: str, tmp: str, receipts: pathlib.Path) -> None:
         raise Failed(f"export-csv to stdout: exit {stdout_csv.returncode}, {stdout_csv.stdout!r}")
 
     # A copy of a valid receipt under another name is the same signed result.
-    original = sorted(receipts.glob("3F9A2C-*.json"))[0]
+    original = min(receipts.glob("3F9A2C-*.json"))
     (receipts / "zz-copy.json").write_text(original.read_text())
     dup = run([keymaker, "verify-receipts", *common])
     if dup.returncode != 1 or f"FAIL  zz-copy.json: duplicate of {original.name}" not in dup.stdout:
@@ -276,7 +285,7 @@ def check_receipts(keymaker: str, tmp: str, receipts: pathlib.Path) -> None:
 
 def check_batch_edges(keymaker: str, sim: str, tmp: str) -> None:
     """--loop --json: an unexpected answer fails the batch; a receipt that cannot be saved is reported."""
-    gw, port = start_gateway(sim)
+    gw, port = start_compute(sim)
     try:
         r = run([keymaker, "--json", "--loop", "--sim", str(port), "--ca", str(CA_CERT)],
                 json.dumps({"v": 1, "answer": "labels-please"}) + "\n")
@@ -299,6 +308,56 @@ def check_batch_edges(keymaker: str, sim: str, tmp: str) -> None:
     print("ok   --loop: an unexpected answer fails the batch; an unsaved receipt is reported (exit 1)")
 
 
+def check_risk_controls(keymaker: str, sim: str, tmp: str) -> None:
+    gw, port = start_compute(sim)
+    try:
+        r = run([keymaker, "--json", "--sim", str(port), "--ca", str(CA_CERT)],
+                json.dumps({"v": 1, "answer": "label", "label": "TETON:1;ID=3F9A2C;"}) + "\n")
+        if "setup card" not in r.stdout + r.stderr:
+            raise Failed(f"the device label was not refused with a pointer to the setup card: {r.stdout} {r.stderr}")
+    finally:
+        if gw.poll() is None:
+            gw.kill()
+    print("ok   the ID-only device label is refused: scan the setup card")
+
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+    except ImportError:
+        print("skip factory --csr (python3-cryptography not installed)")
+        return
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Teton-7C21F0"),
+                                    x509.NameAttribute(NameOID.SERIAL_NUMBER, "7C21F0")]))
+           .sign(key, hashes.SHA256()))
+    req = pathlib.Path(tmp) / "request.pem"
+    req.write_bytes(csr.public_bytes(serialization.Encoding.PEM))
+    out = pathlib.Path(tmp) / "factory-csr"
+    r = run([keymaker, "factory", "personalize", "--ca-cert", str(CA_CERT), "--ca-key", str(CA_KEY),
+             "--csr", str(req), "--out", str(out)])
+    ident = out / "7C21F0"
+    if r.returncode != 0 or (ident / "device.key").exists():
+        raise Failed(f"factory --csr: exit {r.returncode}, key written: {(ident / 'device.key').exists()}, {r.stderr}")
+    # The compute keeps its own key: put it next to the signed certificate, as enroll would have.
+    (ident / "device.key").write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                                                         serialization.PrivateFormat.PKCS8,
+                                                         serialization.NoEncryption()))
+    (ident / "device.key").chmod(0o600)
+    card = (ident / "setup-card.txt").read_text().splitlines()[0]
+    gw, port = start_compute(sim, "--identity", str(ident))
+    try:
+        code, events, _ = drive(keymaker, port, card, tmp, [PSK])
+        if code != 0:
+            raise Failed(f"identity from factory --csr: exit {code}, {events[-2:]}")
+    finally:
+        if gw.poll() is None:
+            gw.kill()
+    print("ok   factory personalize --csr: the station signs a request, never sees the key; the compute provisions")
+
+
 def main() -> int:
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
@@ -312,6 +371,7 @@ def main() -> int:
             receipts = check_loop(keymaker, sim, tmp, ident, factory_label)
             check_receipts(keymaker, tmp, receipts)
             check_batch_edges(keymaker, sim, tmp)
+            check_risk_controls(keymaker, sim, tmp)
         except (Failed, subprocess.TimeoutExpired, json.JSONDecodeError, StopIteration, KeyError, IndexError) as e:
             print(f"FAILED: {e}", file=sys.stderr)
             return 1

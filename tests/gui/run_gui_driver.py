@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""The GUI's JobDriver against the real keymaker and gateway agent (CONFIGURATOR §10.4).
+"""The GUI's JobDriver against the real keymaker and compute agent (CONFIGURATOR §10.4).
 
-    run_gui_driver.py <keymaker> <keymaker_sim_gateway>
+    run_gui_driver.py <keymaker> <keymaker_sim_compute>
 
 No GTK or display: a scripted UI stands in for the window. Checks:
-1. No SSID given: the driver offers the gateway's networks, the UI picks one,
+1. No SSID given: the driver offers the compute's networks, the UI picks one,
    a wrong password gets the catalogue text and "Try again", the right one
    succeeds with a receipt; the command line never carries a secret.
 2. A wrong setup code ends in a failure with the catalogue text.
@@ -70,12 +70,12 @@ class ScriptUi:
         self.shown.append("log:" + text)
 
 
-def start_gateway(sim):
+def start_compute(sim):
     gw = subprocess.Popen([sim], stdout=subprocess.PIPE, text=True, env=dict(os.environ, KEYMAKER_SIM_PSK=PSK))
     line = gw.stdout.readline() if gw.stdout else ""
     if not line.startswith("PORT "):
         gw.kill()
-        raise Failed(f"sim gateway did not start: {line!r}")
+        raise Failed(f"sim compute did not start: {line!r}")
     return gw, int(line.split()[1])
 
 
@@ -103,10 +103,10 @@ def main() -> int:
     gui = load_gui()
     try:
         with tempfile.TemporaryDirectory(prefix="keymaker-gui-") as tmp:
-            gw, port = start_gateway(sim)
+            gw, port = start_compute(sim)
             try:
-                cmd = gui.build_command(keymaker, "", "automatic", "gb", [port]) + [
-                    "--ca", str(CA_CERT), "--receipts", tmp]
+                cmd = [*gui.build_command(keymaker, "", "automatic", "gb", [port]),
+                       "--ca", str(CA_CERT), "--receipts", tmp]
                 if any(s in " ".join(cmd) for s in (PSK, WRONG, "4821390756")):
                     raise Failed(f"a secret is on the command line: {cmd}")
                 if "--country" not in cmd or "GB" not in cmd or "--ssid" in cmd or "--security" in cmd:
@@ -123,16 +123,16 @@ def main() -> int:
                 if not pathlib.Path(r["receipt"]).exists():
                     raise Failed("the receipt file is missing")
                 if gw.wait(timeout=30) != 0:
-                    raise Failed("the gateway did not end provisioned")
+                    raise Failed("the compute did not end provisioned")
             finally:
                 if gw.poll() is None:
                     gw.kill()
             print("ok   network chosen, wrong password -> Try again -> online, receipt saved, no secret in argv")
 
-            gw, port = start_gateway(sim)
+            gw, port = start_compute(sim)
             try:
-                cmd = gui.build_command(keymaker, "StMarys-Devices", "wpa2", "", [port]) + ["--ca", str(CA_CERT),
-                                                                                           "--receipts", tmp]
+                cmd = [*gui.build_command(keymaker, "StMarys-Devices", "wpa2", "", [port]),
+                       "--ca", str(CA_CERT), "--receipts", tmp]
                 ui = ScriptUi(passwords=[PSK])
                 r = run_job(gui, cmd, ui, BAD_LABEL)
                 if not r or r.get("code") != "auth_failed" or "Wrong setup code" not in r.get("message", ""):
@@ -141,12 +141,12 @@ def main() -> int:
                 gw.kill()
             print("ok   wrong setup code -> failure with the catalogue text")
 
-            gw, port = start_gateway(sim)
+            gw, port = start_compute(sim)
             try:
                 blocker = pathlib.Path(tmp) / "not-a-directory"
                 blocker.write_text("x")  # the receipt cannot be saved there, even as root
-                cmd = gui.build_command(keymaker, "StMarys-Devices", "wpa2", "", [port]) + [
-                    "--ca", str(CA_CERT), "--receipts", str(blocker)]
+                cmd = [*gui.build_command(keymaker, "StMarys-Devices", "wpa2", "", [port]),
+                       "--ca", str(CA_CERT), "--receipts", str(blocker)]
                 ui = ScriptUi(passwords=[PSK])
                 r = run_job(gui, cmd, ui, GOOD_LABEL)
                 if not r or r.get("event") != "succeeded" or not r.get("receipt_error"):

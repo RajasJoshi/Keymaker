@@ -15,16 +15,17 @@ struct Entry {
 // {id}, {ssid}, {left} and {minutes} are filled in by message().
 constexpr std::array kEntries{
     Entry{.code = "not_found",
-          .text = "Teton-{id} is not advertising. Check it is powered, in range and not set up yet. A gateway "
-                  "accepts setup for 15 minutes after power-on: power-cycle it, or use its setup button."},
+          .text = "Teton-{id} is not advertising. Check it is powered, in range and not set up yet. A compute "
+                  "accepts setup for 15 minutes after power-on: power-cycle it, or ask its administrator to open the "
+                  "setup window (keymaker-compute open-window)."},
     Entry{.code = "connect_failed",
           .text = "Could not connect to Teton-{id} over Bluetooth. Move closer and try again."},
     Entry{.code = "busy", .text = "Teton-{id} is being set up by someone else right now. Wait for them to finish."},
     Entry{.code = "auth_failed", .text = "Wrong setup code{left}. Check the label and scan it again."},
     Entry{.code = "locked_out", .text = "Too many wrong codes. Teton-{id} accepts a new try in {minutes}."},
-    Entry{.code = "wrong_device", .text = "This is not the gateway on the label. Check you scanned the right one."},
+    Entry{.code = "wrong_device", .text = "This is not the compute on the label. Check you scanned the right one."},
     Entry{.code = "not_genuine",
-          .text = "Teton-{id} could not prove it is a genuine Teton gateway. Do not use it, and report it."},
+          .text = "Teton-{id} could not prove it is a genuine Teton compute. Do not use it, and report it."},
     Entry{.code = "version", .text = "Teton-{id} uses a different protocol version. Update keymaker."},
     Entry{.code = "link_lost", .text = "The Bluetooth connection to Teton-{id} was lost. Move closer and try again."},
     Entry{.code = "protocol",
@@ -39,7 +40,7 @@ constexpr std::array kEntries{
     Entry{.code = "timeout",
           .text = "Teton-{id} could not join \"{ssid}\" in time. Check the signal where it is mounted."},
     Entry{.code = "unsupported_security",
-          .text = "\"{ssid}\" uses a security type Teton gateways do not support (enterprise or "
+          .text = "\"{ssid}\" uses a security type Teton computes do not support (enterprise or "
                   "WEP)."},
     Entry{.code = "device_error", .text = "Teton-{id} reported an internal error while joining \"{ssid}\". Try again."},
     Entry{.code = "rolled_back",

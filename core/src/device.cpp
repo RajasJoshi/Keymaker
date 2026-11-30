@@ -49,17 +49,34 @@ Result<std::shared_ptr<const DeviceIdentity>> DeviceIdentity::from_pem(std::stri
     if (!is_valid_device_id(device_id)) {
         return fail(ErrorKind::Invalid, "device id must be 6 uppercase hex characters");
     }
-    auto der = pem_to_der(cert_pem);
-    if (!der) {
-        return fail(der.error());
-    }
     auto key = crypto::EcKey::from_pkcs8_pem(key_pem);
     if (!key) {
         return fail(key.error());
     }
+    return from_key(device_id, cert_pem, std::move(*key), std::move(verifier));
+}
+
+Result<std::shared_ptr<const DeviceIdentity>> DeviceIdentity::from_key(std::string_view device_id,
+                                                                       std::string_view cert_pem, crypto::EcKey key,
+                                                                       spake2plus::VerifierRecord verifier) {
+    if (!is_valid_device_id(device_id)) {
+        return fail(ErrorKind::Invalid, "device id must be 6 uppercase hex characters");
+    }
+    auto der = pem_to_der(cert_pem);
+    if (!der) {
+        return fail(der.error());
+    }
+    // The key must belong to the certificate, or every session would fail at
+    // the configurator's signature check (and with R18 the two arrive separately).
+    const unsigned char* p = der->data();
+    const ossl::X509Ptr x(d2i_X509(nullptr, &p, ossl::to_int(der->size())));
+    if (!x || EVP_PKEY_eq(X509_get0_pubkey(x.get()), key.native()) != 1) {
+        ossl::drain_errors();
+        return fail(ErrorKind::Invalid, "device key does not belong to the device certificate");
+    }
     return std::make_shared<const DeviceIdentity>(DeviceIdentity{.device_id = std::string(device_id),
                                                                  .cert_der = std::move(*der),
-                                                                 .signing_key = std::move(*key),
+                                                                 .signing_key = std::move(key),
                                                                  .verifier = std::move(verifier)});
 }
 

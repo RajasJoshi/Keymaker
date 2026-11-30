@@ -337,11 +337,11 @@ Result<std::unique_ptr<SimCentralConn>> connect(std::uint16_t port) {
     }
     const std::optional<Frame>& frame = *f;
     if (!frame.has_value() || frame->kind != kAdvert) {
-        return fail(ErrorKind::Io, "not a Keymaker gateway");
+        return fail(ErrorKind::Io, "not a Keymaker compute");
     }
     auto adv = parse_advert(frame->payload);
     if (!adv.has_value()) {
-        return fail(ErrorKind::Io, "not a Keymaker gateway");
+        return fail(ErrorKind::Io, "not a Keymaker compute");
     }
     return std::make_unique<SimCentralConn>(std::move(*fd), adv->mtu, std::move(adv->name));
 }

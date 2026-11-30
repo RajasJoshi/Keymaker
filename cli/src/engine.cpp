@@ -54,7 +54,7 @@ Failure from_error(const Error& e) {
     }
 }
 
-/// An error the gateway reported (PROTOCOL §7.5, §8), as a catalogue code.
+/// An error the compute reported (PROTOCOL §7.5, §8), as a catalogue code.
 Failure from_device_error(const configurator::DeviceErrorEvent& e) {
     const bool known = e.code == "auth_failed" || e.code == "locked_out" || e.code == "no_result";
     Failure f = failure(known ? e.code : std::string("protocol"), e.message.value_or(e.code));
@@ -63,7 +63,7 @@ Failure from_device_error(const configurator::DeviceErrorEvent& e) {
     return f;
 }
 
-/// "busy" in INFO: someone else is setting this gateway up (PROTOCOL §2.3).
+/// "busy" in INFO: someone else is setting this compute up (PROTOCOL §2.3).
 bool info_says_busy(ByteView info) {
     return as_chars(info).contains(R"("state":"busy")");
 }
@@ -101,7 +101,7 @@ struct Engine::Session {
         return send(*msg);
     }
 
-    /// The next whole message from the gateway, through the configurator session.
+    /// The next whole message from the compute, through the configurator session.
     Result<configurator::ConfigEvent> next(std::chrono::milliseconds timeout) {
         for (;;) {
             auto chunk = conn->next_notification(timeout);
@@ -110,7 +110,7 @@ struct Engine::Session {
             }
             const std::optional<Bytes>& got = *chunk;
             if (!got.has_value()) {
-                return fail(ErrorKind::Io, "the gateway stopped answering");
+                return fail(ErrorKind::Io, "the compute stopped answering");
             }
             auto msg = rx.push(*got);
             if (!msg) {
@@ -132,7 +132,7 @@ struct Engine::Session {
         }
     }
 
-    /// finish, then wait for bye: true when the gateway confirmed (PROTOCOL §7.4).
+    /// finish, then wait for bye: true when the compute confirmed (PROTOCOL §7.4).
     bool finish(std::chrono::milliseconds timeout) {
         if (!request(cfg->request_finish())) {
             return false;
@@ -302,7 +302,7 @@ Outcome Engine::run(const Job& job, Ui& ui) {
     if (!receipt) {
         return failed(std::move(receipt.error()));
     }
-    // finish acknowledges the verified success; only then does the gateway commit.
+    // finish acknowledges the verified success; only then does the compute commit.
     if (s.finish(cfg_.bye_timeout)) {
         return succeeded(std::move(*receipt), true);
     }
@@ -316,7 +316,7 @@ Outcome Engine::confirm_after_lost_link(const Job& job, Ui& ui, configurator::Si
     for (int attempt = 0; attempt < cfg_.reconnect_attempts; ++attempt) {
         auto found = radio_.find(id, cfg_.find_timeout);
         if (found && !found->has_value()) {
-            // A gateway with a pending join keeps advertising; one that is gone
+            // A compute with a pending join keeps advertising; one that is gone
             // most likely committed and only the bye was lost.
             return succeeded(std::move(receipt), false);
         }
@@ -342,14 +342,14 @@ Outcome Engine::confirm_after_lost_link(const Job& job, Ui& ui, configurator::Si
         }
         auto* r = std::get_if<configurator::ResultEvent>(&*ev);
         if (r == nullptr || !r->result.body.ok) {
-            return failed(failure("rolled_back", "the gateway no longer holds a successful result"));
+            return failed(failure("rolled_back", "the compute no longer holds a successful result"));
         }
         receipt = std::move(r->result);
         if (s.finish(cfg_.bye_timeout)) {
             return succeeded(std::move(receipt), true);
         }
     }
-    return failed(failure("unconfirmed", "the gateway did not confirm; it rolls back after its 5-minute fail-safe"));
+    return failed(failure("unconfirmed", "the compute did not confirm; it rolls back after its 5-minute fail-safe"));
 }
 
 } // namespace keymaker::cli

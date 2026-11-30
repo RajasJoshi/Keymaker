@@ -80,7 +80,7 @@ Result<Label> Label::parse(std::string_view text) {
     std::string_view rest = trim(text);
     constexpr std::string_view kPrefix = "TETON:1;";
     if (!rest.starts_with(kPrefix)) {
-        return fail(ErrorKind::Invalid, "not a Teton label (expected TETON:1;ID=...;CODE=...;)");
+        return fail(ErrorKind::Invalid, "not a Teton setup card (expected TETON:1;ID=...;CODE=...;)");
     }
     rest.remove_prefix(kPrefix.size());
     std::string_view id;
@@ -101,8 +101,13 @@ Result<Label> Label::parse(std::string_view text) {
             code = value;
         } // unknown fields ignored (forward compatible)
     }
+    if (!id.empty() && code.empty()) {
+        // PROTOCOL §10, R16: the label on the compute carries only the ID.
+        return fail(ErrorKind::Invalid,
+                    "this is the device label (ID only): scan the setup card that came with Teton-" + std::string(id));
+    }
     if (id.empty() || code.empty()) {
-        return fail(ErrorKind::Invalid, "label is missing ID or CODE");
+        return fail(ErrorKind::Invalid, "setup card is missing ID or CODE");
     }
     return make(id, code);
 }

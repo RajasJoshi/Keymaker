@@ -40,7 +40,7 @@ class Fd {
     int fd_ = -1;
 };
 
-/// A gateway found by scan().
+/// A compute found by scan().
 struct Discovered {
     std::string name;
     std::uint16_t port;
@@ -49,7 +49,7 @@ struct Discovered {
 
 class SimPeripheralConn;
 
-/// A simulated advertising gateway (listens on 127.0.0.1).
+/// A simulated advertising compute (listens on 127.0.0.1).
 class SimPeripheral {
   public:
     /// port 0 = pick a free port (tests).
@@ -99,9 +99,9 @@ class SimCentralConn final : public CentralLink {
     std::string name_;
 };
 
-/// Look for simulated gateways on these localhost ports.
+/// Look for simulated computes on these localhost ports.
 std::vector<Discovered> scan(const std::vector<std::uint16_t>& ports, std::chrono::milliseconds timeout);
-/// Connect to a simulated gateway on a localhost port.
+/// Connect to a simulated compute on a localhost port.
 Result<std::unique_ptr<SimCentralConn>> connect(std::uint16_t port);
 
 } // namespace keymaker::link::sim

@@ -5,12 +5,13 @@ install one. Owner's decisions, 2026-11-29:
 
 | Topic | Decision |
 |---|---|
-| Packages | Two, one per device: `teton-gateway` (the gateway) and `keymaker` (the provisioning device), **both built per distribution and architecture**: Ubuntu 24.04 and Debian 13 (Raspberry Pi OS 13), amd64 and arm64. Eight `.deb` files per release |
-| Arch Linux | `keymaker` only (for a technician laptop): `packaging/arch/PKGBUILD`, built locally with `makepkg -si` and by CI (x86_64); attested and released like the `.deb` files (§6). `teton-gateway` stays Debian/Ubuntu |
+| Packages | Two, one per device: `teton-compute` (the compute) and `keymaker` (the provisioning device), **both built per distribution and architecture**: Ubuntu 24.04 and Debian 13 (Raspberry Pi OS 13), amd64 and arm64. Eight `.deb` files per release |
+| Arch Linux | `keymaker` only (for a technician laptop): `packaging/arch/PKGBUILD`, built locally with `makepkg -si` and by CI (x86_64); attested and released like the `.deb` files (§6). `teton-compute` stays Debian/Ubuntu |
 | GUI | `keymaker-gui` (Python + GTK 4) ships in the `keymaker` package; the menu entry **Keymaker** opens it (§5, CONFIGURATOR §10) |
 | `keymaker-provision` | the Python hardware-test client stays in the `keymaker` package, with its Python dependencies |
 | Signing | Sigstore build-provenance attestations (GitHub) for every `.deb`, every SBOM and `SHA256SUMS`; no long-lived signing key |
 | Publishing | a `v*` tag creates a **draft** GitHub Release; the owner reviews it and presses Publish |
+| Workflow actions | every third-party action is pinned by full commit SHA, with its version in a comment (`actions/checkout@3d3c42e… # v7.0.1`), so a moved or hijacked tag cannot change what builds and attests a release. `.github/dependabot.yml` proposes updates weekly; review the action's release before merging |
 
 ---
 
@@ -48,7 +49,7 @@ version of everything; there are no release-candidate tags.
 
 | Where | Version |
 |---|---|
-| `keymaker --version`, `keymaker-gateway` | `X.Y.Z` (compiled in) |
+| `keymaker --version`, `keymaker-compute` | `X.Y.Z` (compiled in) |
 | `.deb` packages | `X.Y.Z~debian13`, `X.Y.Z~ubuntu24.04` (`~<distro>` keeps the builds apart; `~` sorts before the plain version) |
 | Arch package | `X.Y.Z-<pkgrel>`: `pkgver` written in the `PKGBUILD` and checked against `CMakeLists.txt` by CI and by the `version` job; `pkgrel` goes up only for an Arch-only rebuild of the same version |
 | Git tag and GitHub Release | `vX.Y.Z`, "Keymaker vX.Y.Z" |
@@ -62,15 +63,33 @@ changes with the bytes on the wire.
 Nothing is published if any CI job fails. The workflow never pushes, tags or
 publishes on its own; the tag and the Publish button are the owner's.
 
+### 1.3 Repository settings that protect releases (R21, owner)
+
+The attestations prove a file came from this repository's release workflow;
+they are only as strong as the control over that workflow
+(SECURITY_MODEL R21). In the repository settings:
+
+1. **Two-factor authentication** for every account with write access.
+2. **Branch protection on `main`:** pull requests only, CI (and CodeQL)
+   required to pass, at least one review, no force-pushes.
+3. **Tag protection:** a ruleset so only the owner can create `v*` tags.
+4. **`release` environment** (Settings → Environments → New environment
+   `release`): add yourself as a required reviewer. The `publish` job runs in
+   this environment, so after CI passes it waits for your approval before
+   anything is attested or drafted. Without the setting GitHub creates the
+   environment unprotected and the job runs straight away.
+5. **Dependabot pull requests** (`.github/dependabot.yml`): read the action's
+   release notes before merging a new pinned SHA.
+
 ## 2. What a release contains
 
 | File | For |
 |---|---|
-| `teton-gateway_<ver>~ubuntu24.04_amd64.deb` (and `_arm64`) | a gateway on Ubuntu 24.04 |
-| `teton-gateway_<ver>~debian13_amd64.deb` (and `_arm64`) | a gateway on Debian 13 / Raspberry Pi OS 13 (a Pi 5 is `debian13_arm64`) |
+| `teton-compute_<ver>~ubuntu24.04_amd64.deb` (and `_arm64`) | a compute on Ubuntu 24.04 |
+| `teton-compute_<ver>~debian13_amd64.deb` (and `_arm64`) | a compute on Debian 13 / Raspberry Pi OS 13 (a Pi 5 is `debian13_arm64`) |
 | `keymaker_<ver>~<distro>_<arch>.deb` | the provisioning device (technician laptop or Pi) |
 | `keymaker-<ver>-1-x86_64.pkg.tar.zst` | the provisioning device on an Arch Linux laptop |
-| `<package>.spdx.json` | SPDX 2.3 SBOM per package (`scripts/make-sbom.py`): the exact linked and compiled-in library versions and the package's SHA-256 |
+| `<package>.spdx.json` | SPDX 3.0.1 SBOM (JSON-LD, validated in CI with `spdx3-validate`) per package (`scripts/make-sbom.py`): the exact linked and compiled-in library versions and the package's SHA-256 |
 | `SHA256SUMS` | checksums of every package and SBOM |
 
 A Debian 13 package does not run on Ubuntu 24.04 (newer glibc), and the
@@ -107,15 +126,15 @@ before installing. A signed apt repository was considered and left out
 ## 4. Installing
 
 ```bash
-# gateway (Pi A)
-sudo apt install ./teton-gateway_<ver>~debian13_arm64.deb
+# compute (Pi A)
+sudo apt install ./teton-compute_<ver>~debian13_arm64.deb
 # provisioning device (Pi B or a laptop)
 sudo apt install ./keymaker_<ver>~debian13_arm64.deb
 ```
 
 Installing over an earlier build with the **same** version needs
-`--reinstall`; a new version upgrades normally. `teton-gateway` installs the
-DEMO identity only on a gateway that has none (GATEWAY.md §13.1).
+`--reinstall`; a new version upgrades normally. `teton-compute` installs the
+DEMO identity only on a compute that has none (COMPUTE.md §13.1).
 
 ## 5. The GUI and the menu entries (`keymaker` package)
 
@@ -124,11 +143,11 @@ desktop), the package adds two entries to the applications menu (Internet /
 Network), so a technician never has to open a shell:
 
 * **Keymaker** opens `keymaker-gui`, the GTK 4 technician GUI (CONFIGURATOR
-  §10), for one gateway.
-* **Keymaker (terminal)** opens a terminal running the wizard for one gateway
+  §10), for one compute.
+* **Keymaker (terminal)** opens a terminal running the wizard for one compute
   and keeps the window open at the end until Enter is pressed, so the result
   can be read.
-* Both entries have the action **Several gateways (batch)**: the GUI starts
+* Both entries have the action **Several computes (batch)**: the GUI starts
   with `--batch`, the wizard with `--loop` (CONFIGURATOR §9.2).
 
 | File | Installed as |
@@ -153,7 +172,7 @@ makepkg -si          # builds from this checkout, runs all tests, installs
 ```
 
 * `packaging/arch/PKGBUILD` builds the repository it sits in with the
-  system clang (`-DKEYMAKER_GATEWAY_DAEMON=OFF`: the gateway agent is not
+  system clang (`-DKEYMAKER_COMPUTE_DAEMON=OFF`: the compute agent is not
   part of this package), runs the whole test suite in `check()`, and installs
   the `configurator` CMake component: `keymaker`, `keymaker-gui`,
   `keymaker-provision`, the menu entries and the demo CA. `options=(!lto
@@ -176,7 +195,7 @@ makepkg -si          # builds from this checkout, runs all tests, installs
 
 ## 7. Already in place from Stage 3
 
-The gateway-side Stage 6 items in ARCHITECTURE §4 were built with the agent
+The compute-side Stage 6 items in ARCHITECTURE §4 were built with the agent
 and verified on the Pis: the systemd service and `keymaker-provisioned.target`,
 the D-Bus policy, the polkit rule, and the sysusers entry (user `keymaker`,
-group `keymaker-admin`). See GATEWAY.md §9 and §13.1.
+group `keymaker-admin`). See COMPUTE.md §9 and §13.1.
