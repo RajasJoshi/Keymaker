@@ -106,7 +106,9 @@ gh attestation verify <file> --repo <owner>/Keymaker
 
 `teton-compute` installs the public **demo identity** (`Teton-3F9A2C`, setup
 code `48213-90756`) when the compute has none, starts `keymaker-compute`, and
-opens a 15-minute setup window. The demo identity is for a lab only:
+opens a 15-minute setup window. Reboot the compute once after the first
+installation, so that its Bluetooth settings take full effect (`docs/COMPUTE.md`
+§4.2). The demo identity is for a lab only:
 `keymaker factory personalize` makes a unique one (§5).
 
 **On the provisioning device, turn on private Bluetooth addresses**, so that it

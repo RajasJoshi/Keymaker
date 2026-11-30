@@ -19,7 +19,7 @@ standard Base64 (RFC 4648 §4) **with** padding.
 | Role | Who | Proves | With |
 |---|---|---|---|
 | **Device** | Teton compute (BLE + Wi-Fi) | it is a genuine Teton device **and** it knows this device's setup code | P-256 key + certificate chained to the Teton CA; SPAKE2+ registration record |
-| **Configurator** | `keymaker` command-line tool | physical access to *this* device | 10-digit setup code printed on the device label (SPAKE2+) |
+| **Configurator** | `keymaker` | possession of *this* device's setup card | 10-digit setup code printed on the setup card (SPAKE2+) |
 
 Properties:
 
@@ -28,8 +28,8 @@ Properties:
   other end. Authentication and end-to-end encryption come from this protocol,
   which stays secure even if the link layer is broken. No bonds are kept.
 * Wi-Fi credentials are sent only to a device that passes **both** checks: a
-  valid certificate for the ID on the label, and a SPAKE2+ confirmation that
-  proves it holds the record for that label's code. A leaked CA key alone is
+  valid certificate for the ID on the setup card, and a SPAKE2+ confirmation that
+  proves it holds the record for that card's code. A leaked CA key alone is
   not enough to receive credentials.
 * The setup code cannot be guessed offline from anything on the air, by either
   side or a man in the middle: every connection is worth exactly one guess,
@@ -186,7 +186,7 @@ salt      = SHA-256("TETON-PROV-v1|spake2plus-salt|" || device_id)
 w0s||w1s  = scrypt(len(code)||code || len(idProver)||idProver || len(idVerifier)||idVerifier,
                    salt, N = 2^17, r = 8, p = 1, 80 bytes)              len() = u64 little-endian
 w0 = w0s mod n,  w1 = w1s mod n                  (40 bytes each before reduction)
-device stores (w0, L = w1·P); the configurator recomputes (w0, w1) from the label every session
+device stores (w0, L = w1·P); the configurator recomputes (w0, w1) from the card every session
 ```
 
 scrypt is RFC 7914. These parameters need 128 MiB of memory and take about
@@ -201,8 +201,8 @@ verifier data. scrypt is such a function, and memory-hard on top.
 Why scrypt and not Argon2id: Argon2id is the stronger choice on paper, but
 OpenSSL only has it from 3.2, and Ubuntu 24.04 ships OpenSSL 3.0. scrypt is in
 OpenSSL 3.0 on every target. The parameters are fixed for label version
-`TETON:1`: labels already printed cannot change, so stronger parameters (or
-Argon2id) would come with a new label prefix, and a configurator would accept
+`TETON:1`: cards already printed cannot change, so stronger parameters (or
+Argon2id) would come with a new prefix, and a configurator would accept
 both.
 
 Online (RFC 9383 §3.3–3.4), x and y fresh random scalars in [1, n−1]:
@@ -243,7 +243,7 @@ Signatures are DER-encoded. Verifiers MUST accept both low-S and high-S values.
    critical (RFC 5280 §4.2); `basicConstraints` present with `CA:FALSE`;
    `keyUsage` contains `digitalSignature`; public key is P-256.
 4. Subject `CN == "Teton-" || device_id` **and** `device_id` equals the ID read
-   from the device label (QR or typed).
+   from the setup card (scanned or typed).
 5. Certificate serial number is not on the configurator's denylist (empty in the demo).
 6. `sig` verifies over TH2 with the certificate's public key.
 7. `confirm` in M3 equals confirmV (constant-time). If not, the setup code is
@@ -500,8 +500,9 @@ setup card (removable, taken away):    TETON:1;ID=3F9A2C;CODE=1234567890;  and "
 
 ## 11. Site profile
 
-IT prepares a site profile once; technicians import it into the configurator as
-a file. The passphrase is given out separately. The envelope is plain text, so a
+The format and its cryptography are specified here and implemented in the core; the
+configurator side is designed, not built (CONFIGURATOR.md §8.1). IT prepares a site
+profile once; technicians import it into the configurator as a file. The passphrase is given out separately. The envelope is plain text, so a
 future mobile configurator could carry the same envelope in a QR code.
 
 ```
@@ -534,7 +535,7 @@ File extension: `.tetonprofile` (contains the envelope text).
 | Max message | 8192 bytes |
 | Record IV | 12 bytes, random from OpenSSL |
 | Record padding block | 256 bytes |
-| BLE link | LE Secure Connections (compute `SecureConnections = on`), Just Works, 16-byte key, no bonding |
+| BLE link | LE Secure Connections (compute `SecureConnections = on`), Just Works, 16-byte key, no bond kept |
 | Max records per direction per session | 1000 |
 | Min site-profile passphrase | 12 characters |
 | Attempts (answered M1s) before lock | 5 |
@@ -579,9 +580,7 @@ designed for FIPS 140-3 environments.
   there are 10^10 codes. A rough estimate, generous to the attacker: one
   high-end GPU manages a few thousand guesses a second at best, because each
   guess writes and reads 256 MiB of memory, so it needs about a month for the
-  whole code space (two weeks on average). With the earlier 8 digits and
-  100 000 PBKDF2 iterations it was under an hour. The per-device salt means
-  the work is per device: nothing can be precomputed for many devices at once.
+  whole code space (two weeks on average). The per-device salt means the work is per device: nothing can be precomputed for many devices at once.
   This raises the cost a great deal but does not make the record harmless, so
   it stays a secret file (0600, `keymaker` user), and production would keep it
   in a TPM or secure element.
@@ -608,7 +607,7 @@ designed for FIPS 140-3 environments.
 | Replay, reorder, reflection, injection of records | — | Counters, direction tags and TH in the AAD; GCM tags | Rejected; session ends |
 | Injected plaintext error after authentication (a fake `locked_out`, say) | Protected against passive attackers only | Configurator refuses plaintext errors after `auth_ok` (§8) | Session ends; nothing misleading reaches the technician |
 | Message length analysis | Not protected | Record padding (§5) | Credential lengths hidden within 256-byte blocks |
-| Tracking | Configurator should use private addresses (§2.5; a setting of its Bluetooth stack). Without it, its public address is visible | — | Computes only advertise while unprovisioned and their ID is public anyway |
+| Tracking | Configurator should use private addresses (§2.5; a setting of its Bluetooth stack). Without it, its public address is visible | — | Computes advertise only during the setup window and their ID is public anyway |
 | Denial of service | Not protected (jamming, disconnects) | Lockout can be triggered by anyone in range; an attacker can also occupy the setup window | Accepted: at most a 1-hour delay per lock, the technician sees `locked_out` with `retry_after`; a closed window is reopened by power-cycling or the local request |
 | Metadata | Advertising is public | — | Visible: that a session happened, when, and the compute's ID |
 | Stolen site-profile file (§11) | — | PBKDF2 with 600 000 iterations per passphrase guess, passphrases of at least 12 characters, AES-256-GCM | Slowed, not prevented: a weak passphrase can be guessed offline. The passphrase travels separately from the file |
@@ -630,8 +629,8 @@ specified here as designs.
 
 ## 16. Technician certificates (designed, not built: R2, R4)
 
-Specified here, not implemented in v1. In v1 the setup code is the only authorisation (R2). This design adds a second factor
-and lets an offline compute be reopened without a button or console (R4).
+Specified here, not implemented in v1. In v1 the setup code is the only authorisation (R2).
+This design adds a second factor and lets an offline compute be reopened without a button or console (R4).
 
 * **Credentials.** Each technician holds a P-256 key (on the laptop, ideally in
   a token) and a short-lived certificate (days) from an operator **technician

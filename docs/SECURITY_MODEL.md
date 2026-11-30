@@ -88,15 +88,17 @@ flowchart LR
         NM["NetworkManager<br/>(stores the Wi-Fi password)"]
         ADM["status service (D-Bus)<br/>Reset / OpenSetupWindow:<br/>root or keymaker-admin"]
     end
-    LABEL[/"label on the device<br/>ID + setup code"/]
+    LABEL[/"device label (ID only)"/]
+    CARD[/"removable setup card<br/>ID + setup code"/]
     WIFI(["site Wi-Fi"])
     AUD["auditor<br/>verify-receipts, export-csv"]
 
-    PERS -- "key, certificate, record" --> STORE
+    PERS -- "certificate, record<br/>(the key is made on the compute)" --> STORE
     PERS -- "prints" --> LABEL
+    PERS -- "prints" --> CARD
     CA -- "signs device certificate" --> PERS
     PROF -.->|"file + passphrase<br/>(separate channels)"| CLI
-    LABEL -- "scanned or typed" --> CLI
+    CARD -- "scanned or typed" --> CLI
     GUI -- "JSON on stdin/stdout<br/>(secrets only on stdin)" --> CLI
     CLI <--> AIR <--> AGENT
     AGENT --> STORE
@@ -123,7 +125,7 @@ flowchart LR
 **Trust boundaries** (where input must be treated as hostile):
 
 * **B1, the air.** Everything the CLI and the agent receive from each other.
-* **B2, the label.** Text scanned or typed by a person; parsed strictly.
+* **B2, the setup card.** Text scanned or typed by a person; parsed strictly.
 * **B3, the site profile file** (designed). Could be damaged or forged;
   authenticated decryption decides (fuzzed: `fuzz_profile`).
 * **B4, the compute's storage.** Trusted for integrity while the device is
@@ -191,14 +193,14 @@ not an oversight.
 |---|---|---|---|
 | A1 | Passive radio eavesdropper | records all BLE traffic in range, including joining an established connection mid-way; unlimited offline computation | a software-defined-radio sniffer near the install site |
 | A2 | Active radio attacker | everything A1 can, plus relaying (man in the middle), injecting, replaying, dropping, jamming; can run a fake compute or a fake configurator; can pair with LE Legacy Pairing | a laptop with a BLE dongle in the car park |
-| A3 | Label holder | knows one or more computes' ID and setup code | warehouse staff, a courier, a photo of a label |
+| A3 | Setup-card holder | knows one or more computes' ID and setup code | warehouse staff, a courier, a photo of a setup card |
 | A4 | Compute thief | root on, or a copy of the storage of, one compute: its key, certificate, record, counter and the site Wi-Fi password | a stolen or decommissioned device, an SD card pulled out |
 | A5 | Laptop thief | a technician's laptop at rest: receipts, CSV exports (site profile files, if adopted) | laptop left in a car |
-| A6 | Rogue or former technician | has seen labels (and knows site-profile passphrases, if adopted) | someone who left the company |
+| A6 | Rogue or former technician | has seen setup cards (and knows site-profile passphrases, if adopted) | someone who left the company |
 | A7 | CA compromise | can issue any certificate under the Teton CA | leaked factory key (always true for the demo CA) |
 | A8 | Supply-chain attacker | tampers with packages, the build, a dependency or a workflow action | malicious update, compromised dependency, a moved action tag |
 | A9 | Opportunistic person in the room | brief physical access, no tools or time: reads and photographs anything on the outside, unplugs and replugs, presses buttons, plugs a USB stick or cable into an exposed port, pulls an exposed SD card | a curious visitor |
-| A10 | Manufacturing partner insider | sees whatever is generated or printed at the personalisation station: keys, codes, labels | a contract manufacturer's employee |
+| A10 | Manufacturing partner insider | sees whatever is generated or printed at the personalisation station: codes, cards and, in the demo flow, keys | a contract manufacturer's employee |
 
 Combinations are considered where they matter (for example A2 + A3, A9 + A3).
 
@@ -233,15 +235,15 @@ S1 in clear.
   `Gui.Driver` (no secret in the command line, JSON mode); CI greps every air
   capture for the demo password and code.
 
-### G2. Only the genuine compute named on the label receives credentials
+### G2. Only the genuine compute named on the setup card receives credentials
 
 * **Controls:** before sending M4 the configurator checks, in order (§4.4): the
   certificate chains to the pinned CA, is valid now, is a device (not a CA)
   certificate with a P-256 key and no unknown critical extension, names
-  exactly `Teton-<ID>`, matches the label's ID and is not revoked; the
+  exactly `Teton-<ID>`, matches the card's ID and is not revoked; the
   compute's signature over the transcript (M1, M2); and confirmV, which proves
-  the compute holds the SPAKE2+ record for the label's code. A compute
-  therefore needs **both** a CA-signed key for the label's ID **and** that
+  the compute holds the SPAKE2+ record for the card's code. A compute
+  therefore needs **both** a CA-signed key for the card's ID **and** that
   ID's record.
 * **Tests:** `Session.RogueCaDeviceIsRejectedBeforeAnythingSecretIsSent`,
   `Session.GenuineCertificateForAnotherDeviceIsRejected`,
@@ -255,11 +257,11 @@ S1 in clear.
   `EndToEnd.ConfiguratorSendsOnlyHelloToAFakeCompute`,
   `Factory.PersonalizedIdentityLoadsVerifiesAndCompletesTheHandshake`.
 
-### G3. Only a label holder can provision a compute (v1 authorisation)
+### G3. Only a setup-card holder can provision a compute (v1 authorisation)
 
 * **Controls:** the compute accepts requests only after a correct confirmP,
   which proves knowledge of the setup code (§4, §6); the code exists only on
-  the label; the compute listens only while its setup window is open (G10).
+  the setup card; the compute listens only while its setup window is open (G10).
 * **Limit:** in v1, *any* setup-card holder can provision (R2). The code is
   not on the installed compute (R16). Technician certificates, which would
   require an authorised person as well, are designed in `PROTOCOL.md` §16.
@@ -340,13 +342,13 @@ key leak later.
 * **Controls:** the compute signs each result over the session's transcript
   hash and the exact body bytes (§7.3); keymaker keeps the body, signature,
   transcript hash and certificate as a receipt, written to a temporary file,
-  synced, then linked into place without ever overwriting another receipt;
+  synced, then renamed into place without ever overwriting another receipt;
   `verify-receipts` re-checks every receipt offline with only the CA
   certificate, checks the certificate at the time the result arrived, and
   flags copies of the same signed result as duplicates; `export-csv` marks
   every row verified or not (and exits 1 if any is not), never overwrites an
-  existing file, and defuses spreadsheet formulas. A receipt that cannot be saved is reported (`receipt_error`,
-  exit 1), never silently lost.
+  existing file, and defuses spreadsheet formulas. A receipt that cannot be saved is
+  reported (`receipt_error`, exit 1), never silently lost.
 * **Limit:** `received_at` is the configurator's own time and is not signed
   (the compute has no trusted clock and the configurator no key); editing it
   only moves the time at which the certificate's validity is checked (R23).
@@ -374,9 +376,8 @@ key leak later.
 
 ### G9. Failures are safe
 
-* **Controls:** every protocol error ends the session in `Closed` (an
-  encrypted `bad_request` for an overlapping request is the one answer that
-  keeps it open); one generic error code goes to the peer, never details; the
+* **Controls:** every protocol error ends the session in `Closed` (only the
+  encrypted answers `bad_request` and `no_result` keep it open); one generic error code goes to the peer, never details; the
   counter is fail-closed; a damaged state file stops the agent instead of
   guessing; AES-GCM never returns unauthenticated plaintext; OpenSSL failures
   that valid input cannot cause abort the process instead of continuing.
@@ -390,8 +391,8 @@ key leak later.
 
 * **Controls:** a **setup window**: an unprovisioned compute advertises only
   for 15 minutes (configurable 1–60) after boot, `reset` or an authorised
-  `OpenSetupWindow()`, never opened over the radio (§2.1); handshake, idle and session timeouts (30 s / 120 s / 10 min); one
-  configurator at a time, a second central is refused without disturbing the
+  `OpenSetupWindow()`, never opened over the radio (§2.1); handshake, idle and
+  session timeouts (30 s / 120 s / 10 min); one configurator at a time, a second central is refused without disturbing the
   session; the lock is capped at 1 h and reports `retry_after`; Bluetooth is
   switched off once provisioned, so a provisioned compute offers no radio
   surface.
@@ -422,8 +423,8 @@ key leak later.
   workflows), hardening checks and fuzzing. A `vX.Y.Z` tag runs the whole CI
   again, then attests every `.deb`, the Arch package, every SBOM and
   `SHA256SUMS` with Sigstore build provenance, and creates a **draft**
-  release a maintainer reviews and publishes (`RELEASE.md`). Every third-party workflow action is pinned by commit SHA;
-  Dependabot proposes updates for review.
+  release a maintainer reviews and publishes (`RELEASE.md`). Every third-party
+  workflow action is pinned by commit SHA; Dependabot proposes updates for review.
 * **Limit:** `apt` and `pacman` do not check attestations: the person
   installing runs `sha256sum -c` and `gh attestation verify` (RELEASE.md §3).
   There is no signed apt repository, builds are not reproducible, and the
@@ -514,7 +515,7 @@ Each layer is designed so that the layers above still hold if it fails.
 | Layer | What it is | Stops | If it fails |
 |---|---|---|---|
 | L0 Physical | compute installed by a technician; no button; only the device ID on the compute, the code on a removable card (R16); storage and ports behind the enclosure (R19, audited by `keymaker-compute-audit`) | brief opportunistic access (A9) | an exposed SD card or console port lets brief access copy the identity (R19) |
-| L1 BLE link | LE Secure Connections (compute `SecureConnections = on`), Just Works, 16-byte key, no bond kept, encrypted characteristics, private configurator address | passive listeners (A1), including on metadata, when the configurator pairs with Secure Connections (keymaker always does) | a legacy-paired or broken link exposes only public handshake values and padded ciphertext; L2 and L3 still hold (R22) |
+| L1 BLE link | LE Secure Connections (compute `SecureConnections = on`), Just Works, 16-byte key, no bond kept, encrypted characteristics, a private configurator address where set up (G11) | passive listeners (A1), including on metadata, when the configurator pairs with Secure Connections (keymaker always does) | a legacy-paired or broken link exposes only public handshake values and padded ciphertext; L2 and L3 still hold (R22) |
 | L2 Handshake | SPAKE2+ (scrypt record) with the device certificate, signature over the transcript, persistent lockout, setup window | fake computes, man in the middle, offline guessing, unbounded online guessing (A2, A3 for impersonation, A7) | — (this is the root of the session's security) |
 | L3 Records | AES-256-GCM, transcript-bound per-direction keys, counters, padding | reading, tampering, replay, reflection, length analysis | — |
 | L4 Application | validation on both sides; credentials only in the `Ready` state; signed results; commit only on `finish` | malformed or unsupported credentials reaching NetworkManager; disputed outcomes; a compute stuck on an unconfirmed network | — |
@@ -548,8 +549,8 @@ review against this document.
    `Secret`, `SecureBytes` or `SecretArray`; never in a long-lived
    `std::string`, an error message or a log line.
 7. **Every failure closes.** There is no state from which an error leads
-   anywhere but `Closed`, apart from the encrypted `bad_request` for an
-   overlapping request.
+   anywhere but `Closed`, apart from the encrypted answers `bad_request` and
+   `no_result` (PROTOCOL §7.5).
 8. **A provisioned compute is silent.** Once provisioned, the compute has no
    GATT service and its Bluetooth adapter is off, until a local `reset` by an
    authorised administrator.
@@ -573,7 +574,7 @@ review against this document.
 | Device certificate | factory, signed by the CA | compute; sent in M2; copied into receipts | public | validity period | denylist by serial | — |
 | Setup code (S2) | factory, 10 uniform random digits per device | the removable setup card only (R16); never kept by Keymaker or the factory (R11) | card holders | device lifetime | none in v1 (a lost card means re-personalising) | the station deletes it once the card is printed |
 | SPAKE2+ record (S3) | factory, scrypt from code and ID | compute `/var/lib/keymaker/identity` (0600) | the compute | device lifetime | with a new code | with the device |
-| (w0, w1) on the configurator | keymaker, from the label, each session | memory | keymaker | one session | — | wiped at session end |
+| (w0, w1) on the configurator | keymaker, from the setup card, each session | memory | keymaker | one session | — | wiped at session end |
 | Session keys (S7) | each session | memory | the two ends | one session, at most 1000 records per direction | — | wiped at session end |
 | Site credentials (S1) | site IT | typed by the technician (CLI prompt, or GUI field passed on stdin); NetworkManager connection file, root-only, plain text; site profile (designed, encrypted) | IT, technicians, every compute at the site | until the site changes them | each compute re-provisioned | wiped from Keymaker memory after use; NetworkManager's copy deleted by `reset` |
 | Site-profile passphrase (S6, designed) | site IT | people | authorised technicians | until rotated | new profile and passphrase | — |
@@ -587,11 +588,11 @@ review against this document.
 |---|---|---|
 | A1 eavesdropper | learn that a session happened, when, the compute's ID, padded record sizes; read link-layer traffic of a session paired with legacy pairing (never keymaker's) | read the credentials or the code; test a code guess offline; decrypt later even if the code leaks |
 | A2 active attacker | relay at the link layer (Just Works); make one code guess per connection while the setup window is open; jam; hold the single session slot; trigger the lock (≤ 1 h) | impersonate a compute or a technician; change, inject, replay or reorder messages unnoticed; obtain credentials; open the setup window over the radio |
-| A3 label holder | provision that compute onto a network of their choice during its setup window (v1, R2) | impersonate that compute to a technician (needs the device key); provision other computes |
+| A3 setup-card holder | provision that compute onto a network of their choice during its setup window (v1, R2) | impersonate that compute to a technician (needs the device key); provision other computes |
 | A2 + A3 | the same as A3 | intercept another technician's credentials for that compute (the certificate check stops a fake compute) |
 | A4 compute thief | impersonate that one compute (unless its key is in a TPM, R5); recover its code by brute force (about a GPU-month, R1); read the site Wi-Fi password and join that network, which the requirements isolate (R17) | affect other computes' identities; precompute attacks for the fleet; learn anything about the people in the room |
-| A5 laptop thief | read receipts and CSV exports (device IDs, SSIDs, IP addresses, times; no secrets); if site profiles are adopted, try passphrases offline at 600 000 PBKDF2 iterations each | read the Wi-Fi password (never stored on the laptop); provision without labels |
-| A6 rogue technician | use labels they still have or photographed (no per-person revocation in v1) | act as a compute; provision computes whose labels they never saw |
+| A5 laptop thief | read receipts and CSV exports (device IDs, SSIDs, IP addresses, times; no secrets); if site profiles are adopted, try passphrases offline at 600 000 PBKDF2 iterations each | read the Wi-Fi password (never stored on the laptop); provision without setup cards |
+| A6 rogue technician | use setup cards they still have or photographed (no per-person revocation in v1) | act as a compute; provision computes whose cards they never saw |
 | A7 CA compromise | issue certificates for any ID | obtain credentials without the target compute's record (G2) |
 | A8 supply chain | ship modified packages to people who install without verifying; with a compromised maintainer account or workflow, produce attested malicious packages (R21) | pass `sha256sum -c` and `gh attestation verify` with packages not built by this repository's release workflow from the tagged commit; swap a pinned action by moving its tag |
 | A9 opportunistic person | trigger the lock during installation; if the SD card or a console port is exposed, act as A4 (R19, reported by `keymaker-compute-audit`) | provision a compute (the code is not on it, R16); reset a provisioned one (Bluetooth off, no button, `reset` needs an administrator); learn anything about the people in the room from Keymaker (nothing is stored) |

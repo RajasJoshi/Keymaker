@@ -80,7 +80,7 @@ programs around it that move bytes over BlueZ, NetworkManager and D-Bus. This
 The requirements decide it: offline, no cloud, no shared network at the
 start, no plaintext over the air, a Raspberry Pi 5 and an ordinary laptop as
 the hardware, a technician tool rather than a phone app. BLE is the one
-channel every device here has. What BLE lacks is authentication, and that is
+channel that every device here has and that needs nothing from the site. What BLE lacks is authentication, and that is
 exactly the part Matter and DPP standardise; Keymaker borrows their ideas
 without their ecosystems or hardware requirements.
 
@@ -240,7 +240,9 @@ provides, so it would end up as Keymaker over a worse radio.
 ## 3. How credentials are protected in transit
 
 The Wi-Fi password crosses the air **twice encrypted**, only to a compute that
-has proved it is the genuine one named on the setup card.
+has proved it is the genuine one named on the setup card. Against an active
+attacker the Bluetooth layer may not hold (§2.4); Keymaker's own layer is designed
+to protect the password by itself.
 
 ```mermaid
 sequenceDiagram
@@ -248,9 +250,9 @@ sequenceDiagram
     participant C as compute
     Note over K,C: BLE link: LE Secure Connections, 16-byte key (layer 1)
     K->>C: M1: SPAKE2+ share X
-    C->>K: M2: share Y, device certificate, signature over the transcript
-    Note over K: certificate chains to the pinned CA, names Teton-ID from the card,<br/>not revoked, signature valid
-    C->>K: M3: confirmV (proves the compute holds this code's record)
+    C->>K: M2: share Y, device certificate
+    C->>K: M3: signature over the transcript, confirmV (proves the compute holds this code's record)
+    Note over K: certificate chains to the pinned CA, names Teton-ID from the card,<br/>not revoked, signature and confirmV valid
     K->>C: M4: confirmP (proves the technician knows the code)
     Note over K,C: both derive per-direction keys from the SPAKE2+ secret and the whole transcript
     K->>C: set_wifi {ssid, password} as an AES-256-GCM record (layer 2)
@@ -313,7 +315,7 @@ on a WPA-Personal network (which is why the Teton network must be isolated,
 
 | Area | Today | For 200 computes and a facilities team |
 |---|---|---|
-| **Who sees the Wi-Fi password** | the technician types it, or passes `--ssid` | facilities staff must never handle it. Either a **site profile** prepared by IT (an encrypted file with the network settings, unlocked once per session; format and crypto exist in the core, the CLI side is designed in `docs/CONFIGURATOR.md` §8.1), or better **802.1X EAP-TLS**: each compute joins with its own certificate and there is no shared password at all (designed in `docs/PROTOCOL.md` §17) |
+| **Who sees the Wi-Fi password** | the technician types it (`--ssid` skips only the network choice) | facilities staff must never handle it. Either a **site profile** prepared by IT (an encrypted file with the network settings, unlocked once per session; format and crypto exist in the core, the CLI side is designed in `docs/CONFIGURATOR.md` §8.1), or better **802.1X EAP-TLS**: each compute joins with its own certificate and there is no shared password at all (designed in `docs/PROTOCOL.md` §17) |
 | **The network** | WPA-Personal, any SSID | a dedicated, isolated SSID or VLAN for Teton devices, with DHCP sized for 200 leases and access points sized for 200 clients; with 802.1X, a RADIUS server that trusts the Teton CA and allows the expected device IDs (`docs/COMPUTE.md` §5.6) |
 | **The operator interface** | wizard or GUI with network choice | a single-purpose **kiosk mode**: the network fixed by the site profile, one action ("scan the card"), a large green or red result in plain words, a tally of done / failed / to retry, and nothing else on screen |
 | **Throughput** | one compute at a time per laptop | several stations in parallel already works; to go further, one station could drive several computes at once (BlueZ allows several LE connections; the engine runs one job per process, so the GUI would run several jobs side by side) |

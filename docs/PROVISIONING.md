@@ -11,13 +11,12 @@ view.
 
 ```mermaid
 flowchart TD
-    F["Factory personalization<br/>key, certificate, code, label"]
-    S["Site profile prepared<br/>IT encrypts Wi-Fi once"]
-    D["Technician scans label<br/>CLI finds Teton-3F9A2C"]
+    F["Factory personalization<br/>key, certificate, label, setup card"]
+    D["Technician scans setup card<br/>CLI finds Teton-3F9A2C"]
     H["Handshake M1 to M4<br/>certificate plus setup code"]
     W["Wi-Fi sent and joined<br/>encrypted, then signed result"]
     A["Finish and audit<br/>BLE off, receipt kept"]
-    F --> S --> D --> H --> W --> A
+    F --> D --> H --> W --> A
     W -- "wrong Wi-Fi password: retry in the same session" --> W
 ```
 
@@ -46,8 +45,7 @@ For each compute:
 3. `device.crt` and `verifier.json` go back to the compute; at start the
    compute checks that its key belongs to the certificate.
 
-**Demo flow:** `factory personalize
---counter` / `--device-id` generates the key too; the station must be offline
+**Demo flow:** `factory personalize --counter` / `--device-id` generates the key too; the station must be offline
 and access-controlled and deletes its copy afterwards.
 
 The compute stores the key, the certificate and the record under
@@ -61,8 +59,8 @@ setup card (removable, taken away):    TETON:1;ID=3F9A2C;CODE=4821390756;    482
 
 Anyone in the room can read the device label; it provisions nothing. The
 installer scans the setup card and takes it away. **Keymaker keeps no copy of
-any code** (R11): the station prints the card
-once and deletes it, and a lost card means re-personalising the compute.
+any code** (R11): the station prints the card once and deletes it, and a lost
+card means re-personalising the compute.
 From this point, holding the setup card is what authorises someone to
 provision that box (technician certificates as a second factor are designed
 in PROTOCOL §16).
@@ -77,12 +75,13 @@ TETONPROFILE1:base64( salt ‖ iv ‖ ciphertext ‖ tag )
 key = PBKDF2-HMAC-SHA256(passphrase, salt, 600 000 iterations), AES-256-GCM
 ```
 
-Technicians receive the file, and the passphrase through a different channel.
-They never need to see or type the Wi-Fi password.
+Technicians would receive the file, and the passphrase through a different
+channel, and never need to see or type the Wi-Fi password.
 
 ### 1.3 The compute powers on, unprovisioned
 
-With no network configured, the agent:
+With no network configured, and while its setup window is open (15 minutes from
+power-on, PROTOCOL §2.1), the agent:
 
 * advertises the Keymaker service UUID, with scan-response name `Teton-3F9A2C`;
 * exposes a readable INFO characteristic:
@@ -100,24 +99,22 @@ other end, so all authentication is in the application protocol (section 2).
 
 ### 1.4 The technician starts the CLI
 
-1. Types the Wi-Fi password when asked (with a site profile, designed but
-   not in the demo, it would unlock the profile instead).
-2. Scans the label with a USB 2D barcode scanner (which types like a keyboard)
-   or types the ID and code.
-3. The CLI derives `(w0, w1)` from the code (scrypt with 128 MiB of memory:
-   about 0.3 s measured on a laptop). The compute never runs this step.
-4. It scans for exactly `Teton-3F9A2C` with the Keymaker service UUID,
-   connects, pairs (LE Secure Connections, Just Works), requests ATT MTU
-   517 and subscribes to TX notifications. With private
+1. Scans the setup card with a USB 2D barcode scanner (which types like a
+   keyboard) or types the ID and code.
+2. The CLI scans for exactly `Teton-3F9A2C` with the Keymaker service UUID,
+   connects, pairs (LE Secure Connections, Just Works), takes the ATT MTU BlueZ
+   negotiates (usually 517) and subscribes to TX notifications. With private
    addresses turned on (`GUIDE.md` §3), the laptop's Bluetooth address rotates,
    so technicians cannot be tracked between sites by it.
+3. It then derives `(w0, w1)` from the code (scrypt with 128 MiB of memory:
+   about 0.3 s measured on a laptop). The compute never runs this step.
 
 ### 1.5 The handshake
 
 | # | From | Content | What the receiver checks |
 |---|---|---|---|
 | M1 | configurator | SPAKE2+ share X | compute: not locked out; X is a valid point |
-| M2 | compute | share Y, device certificate | configurator: certificate chains to the CA, is valid now, names `Teton-3F9A2C`, matches the label, is not revoked |
+| M2 | compute | share Y, device certificate | configurator: certificate chains to the CA, is valid now, names `Teton-3F9A2C`, matches the setup card, is not revoked |
 | M3 | compute | signature over TH2, confirmV | configurator: signature by the certificate's key; confirmV proves the compute holds this code's record |
 | M4 | configurator | confirmP | compute: confirmP proves the configurator knows the code |
 | — | compute | encrypted `auth_ok` | the channel is open |
@@ -127,13 +124,14 @@ If the write fails, it sends nothing. A correct M4 resets the counter.
 
 The configurator sends M4 only after all three of its checks pass. A compute
 therefore receives Wi-Fi credentials only if it has **both** a CA-signed key
-for the label's ID **and** the SPAKE2+ record for the label's code.
+for the card's ID **and** the SPAKE2+ record for the card's code.
 
 ### 1.6 Wi-Fi
 
 1. `scan` → `networks`: what the compute can see, so the technician can check
    that the SSID is in range from where the compute is mounted.
-2. `set_wifi` with the profile's credentials, encrypted (section 2).
+2. The technician types the password, and `set_wifi` carries the credentials,
+   encrypted (section 2).
 3. The compute validates them again and hands them to NetworkManager:
    `wpa2` → `wpa-psk`, `wpa3` → `sae`, `wpa2/wpa3` → `sae` if the adapter
    supports it, else `wpa-psk`. A country code sets the regulatory domain
@@ -152,13 +150,13 @@ service, stops advertising and turns the Bluetooth adapter off.
 
 | Compute state | BLE | Wi-Fi |
 |---|---|---|
-| `unprovisioned` | advertising | not configured |
+| `unprovisioned` | advertising while the setup window is open | not configured, or a pending connection |
 | `provisioned` | off | connected, reconnects automatically |
 | `offline` | off | lost for more than the retry window (default 24 h) |
 
 Only `keymaker-compute reset` returns to `unprovisioned`. It deletes the Wi-Fi
-profile and provisioning state and keeps the device identity, so the same label
-works again.
+profile and provisioning state and keeps the device identity, so the same setup
+card works again.
 
 The compute's own application can read these states, start its services
 once the compute is provisioned, and trigger the same reset, through the
@@ -175,19 +173,19 @@ transcript hash, so a result cannot be copied into another session.
   timestamp (the compute has no trusted clock); every row is verified first and
   says so (CONFIGURATOR §8.4).
 * `keymaker verify-receipts` re-checks every certificate and signature offline,
-  with only the CA certificate (CONFIGURATOR §8.3). This is how you prove that a batch of computes
-  was installed and joined the right network.
+  with only the CA certificate (CONFIGURATOR §8.3). This is how you prove that a
+  batch of computes was installed and joined the right network.
 
 ### 1.9 When something goes wrong
 
 | Situation | What happens |
 |---|---|
-| Mistyped setup code | "wrong code, N attempts left". From the 5th failed attempt the compute locks: 30 s, then doubling, capped at 1 h. A backwards clock does not shorten it |
-| Connected to the wrong compute | stops at the certificate check (`WrongDevice`); nothing derived from the code is used |
+| Mistyped setup code | "Wrong setup code". From the 5th failed attempt the compute locks: 30 s, then doubling, capped at 1 h. A backwards clock does not shorten it |
+| Connected to the wrong compute | stops at the certificate check (`WrongDevice`); M4 and the credentials are never sent |
 | Fake compute, any certificate | receives M1 only; it cannot produce confirmV, so it never sees credentials |
 | Wrong Wi-Fi password | signed `wrong_password`; correct it and retry in the same session |
-| Walked out of range | session ends, compute stays unprovisioned. During the handshake this costs one attempt; after it, nothing |
-| Session left open | handshake must finish within 30 s; idle limit 120 s; whole session 10 min |
+| Walked out of range | session ends, compute stays unprovisioned. During the handshake this costs one attempt; after it, nothing. After a signed success, keymaker reconnects and confirms, or the compute rolls back after 5 minutes |
+| Session left open (a password prompt waiting, say) | handshake must finish within 30 s; idle limit 120 s; whole session 10 min. The connection is then lost: run keymaker again |
 | Attempt counter cannot be saved | even the right code is refused; the compute sends no confirmation |
 
 ---
@@ -265,8 +263,8 @@ belong to this handshake and no other. Each direction has its own key.
    **every chunk on the air is ciphertext**. On real hardware those chunks are
    then encrypted again by the Bluetooth link.
 
-From the air capture of the end-to-end test (simulated link, MTU 23, so without the Bluetooth
-encryption), the configurator's messages after the handshake are:
+From the air capture of the end-to-end test (simulated link, MTU 23, so without
+the Bluetooth encryption), the configurator's messages after the handshake are:
 
 ```
 {"t":"enc","n":1,"iv":"29TZ+1FNLkVbyhuN","ct":"I46r0+CCN68RS6K1pwtF…"}   413 bytes  scan
@@ -342,27 +340,27 @@ example a TPM-sealed store) is outside v1.
 | Wi-Fi association and DHCP | several seconds, up to about 15 s | *estimate*: depends on the network |
 
 Keymaker's part is roughly 10–20 s per compute, most of it joining Wi-Fi. The
-real limit is human: mounting, powering, scanning the label.
+real limit is human: mounting, powering, scanning the setup card.
 
 ### 3.2 Many computes in one room
 
-* Every unprovisioned compute advertises at once, but the label names the exact
-  ID. If the wrong one is reached anyway, the certificate check refuses it.
+* Every unprovisioned compute advertises at once, but the setup card names the
+  exact ID. If the wrong one is reached anyway, the certificate check refuses it.
 * Lockout counters are per compute: a mistyped code on one box does not affect
   its neighbours.
-* `--loop` provisions one compute after another with the profile
-  unlocked once: scan label, provision, next.
+* `--loop` provisions one compute after another: scan the card, type the
+  password, next. With `--ssid` the network is given once (a site profile, §1.2,
+  would remove the password prompt too).
 
 ### 3.3 Many technicians
 
 There is no server, no shared database and no network involved, so there is
-nothing to coordinate. Each laptop carries the CA certificate and the site
-profile. Throughput grows linearly with headcount. Two technicians cannot both
+nothing to coordinate. Each laptop carries only the CA certificate. Throughput grows linearly with headcount. Two technicians cannot both
 provision one compute: the second is refused and told the compute is busy.
 
 ### 3.4 Many sites
 
-One profile per site. The main v1 limit: **changing a site's Wi-Fi password.**
+Each site has its own network and password. The main v1 limit: **changing a site's Wi-Fi password.**
 Provisioned computes have BLE off, so each one needs `keymaker-compute reset`
 and re-provisioning. Remote reconfiguration is out of scope for v1, and at
 hundreds of computes per site it is the first thing worth adding.
@@ -373,8 +371,8 @@ hundreds of computes per site it is the first thing worth adding.
   scrypt derivation (about 0.3 s and 128 MiB, PROTOCOL §4.1).
 * **ID space:** 6 hex characters is 16.7 million devices. Beyond that, the
   label and protocol version change.
-* **The code exists only on the setup card.** The factory keeps no copy (R11): a stored copy would be a database worth
-  stealing. A lost card means re-personalising the compute.
+* **The code exists only on the setup card.** The factory keeps no copy (R11): a
+  stored copy would be a database worth stealing. A lost card means re-personalising the compute.
 * **The CA key** is public in the demo. Production keeps it in an HSM at the
   factory.
 * **Manufacturing partners** see only certificate requests: with `keymaker-compute
@@ -392,8 +390,8 @@ The blast radius stays at one device:
   ID, so nothing can be precomputed across the fleet.
 * **A leaked CA key** lets an attacker mint certificates, but still yields no
   credentials: confirmV needs the compute's record.
-* **The site-profile passphrase** is the one secret shared by every technician
-  at a site. More technicians means more holders, and rotating it means
+* **The site-profile passphrase** (designed) would be the one secret shared by
+  every technician at a site. More technicians means more holders, and rotating it means
   re-encrypting and redistributing the profile.
 * **Revocation** is a denylist shipped with the configurator. There is no
   online revocation check (no internet), so updates travel with the

@@ -45,8 +45,10 @@ Open `compute.btsnoop` in Wireshark (or `btmon -r ~/ev/compute.btsnoop`):
   NoInputNoOutput (Just Works).
 * `bthci_evt.code == 0x08` (Encryption Change): **enabled**, and it comes
   before the first `btatt` Write Request to the RX handle.
-* `btatt`: the writes and notifications are random-looking bytes in steps of
-  256-byte records; no readable text.
+* `btatt`: to and from Keymaker's service, only the four handshake messages and
+  then `{"t":"enc",…}` records, whose `ct` is base64 ciphertext in steps of 256 bytes
+  of plaintext. `btmon` records before Bluetooth encrypts, so this is Keymaker's
+  own layer; the SSID, the password and the code must not be readable.
 * LE Connection Complete: the peer address is random (resolvable private) when
   the provisioning device sets `Privacy = device` (CONFIGURATOR §5); otherwise
   it is the adapter's public address.

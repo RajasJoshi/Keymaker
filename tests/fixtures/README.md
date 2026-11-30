@@ -3,7 +3,7 @@
 | Files | What it is | Must be rejected because |
 |---|---|---|
 | `rogue-device.*` | `Teton-3F9A2C` issued by a rogue (non-Teton) CA | not issued by the pinned Teton CA |
-| `other-device.*` | genuine demo-CA certificate for `Teton-AAAAAA` | it is not the device on the label |
+| `other-device.*` | genuine demo-CA certificate for `Teton-AAAAAA` | it is not the device on the setup card |
 | `ca-flag-device.*` | demo-CA certificate for `Teton-3F9A2C` marked `CA:TRUE` | a device certificate must not be a CA |
 | `critical-ext-device.*` | demo-CA certificate for `Teton-3F9A2C` with an extra critical extension `1.3.6.1.4.1.99999.1` | RFC 5280 §4.2: an unrecognised critical extension makes a certificate unusable |
 

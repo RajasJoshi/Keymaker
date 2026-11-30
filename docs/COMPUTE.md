@@ -62,8 +62,8 @@ compute/
   src/                        agent core, attempt-counter and state files (POSIX I/O)
   glib/                       BlueZ, NetworkManager and status-service adapters, main()
 packaging/compute/            systemd units, sysusers, D-Bus policy, polkit rule, bluetoothd config, maintainer scripts
-packaging/CMakeLists.txt      CPack: teton-compute and keymaker .deb packages
-tests/hw/                     demo-identity installer and Python BLE test client (test-only, not packaged)
+packaging/CMakeLists.txt      CPack: the .deb packages (§13)
+tests/hw/                     Python BLE test client (packaged in keymaker as keymaker-provision)
 ```
 
 * **Agent core** (`keymaker_compute` library) is a state machine like the
@@ -74,7 +74,7 @@ tests/hw/                     demo-identity installer and Python BLE test client
   tested with fakes and with the simulated link, like the protocol core.
 * **Adapters** translate D-Bus calls and signals into those events and carry
   out the actions. GLib's C API is used only here, wrapped in small RAII
-  types (`GObjectPtr`, `GVariantPtr`, `GErrorPtr`), the same way `ossl.hpp`
+  types (`ObjectPtr`, `VariantPtr`, `ErrorPtr`), the same way `ossl.hpp`
   wraps OpenSSL. Pointer/length interop stays inside
   `#pragma clang unsafe_buffer_usage` fences with a comment, as in the core.
 
@@ -107,8 +107,9 @@ is running, which is not a protocol state.
   nobody confirmed. A success without `finish` is **pending**: the connection
   stays up, the compute stays unprovisioned and advertising (the window is
   kept open at least that long), and after the 5-minute fail-safe it **rolls
-  back** (deletes the connection and clears `LastResult`, so the status never shows a success for a network the compute no longer has; journal `rolled_back`). The pending
-  connection's UUID is persisted (`pending_uuid`), so a reboot during the
+  back** (deletes the connection and clears `LastResult`, so the status never shows
+  a success for a network the compute no longer has; journal `rolled_back`). The
+  pending connection's UUID is persisted (`pending_uuid`), so a reboot during the
   fail-safe deletes it at start. A configurator that reconnects sends
   `get_result` (PROTOCOL §7.6), which re-signs the last result for the new
   session, then `finish`; a new `set_wifi` replaces the pending connection.
@@ -266,7 +267,7 @@ networks get `unsupported_security`.
 
 | NetworkManager outcome | `reason` (PROTOCOL §7.3) |
 |---|---|
-| `ACTIVATED` with an IPv4 address | success: `ip`, `compute` |
+| `ACTIVATED` with an IPv4 address | success: `ip`, `gateway` (the router) |
 | state reason `NO_SECRETS`, `SUPPLICANT_DISCONNECT` during association | `wrong_password` |
 | `SSID_NOT_FOUND` | `network_not_found` |
 | `IP_CONFIG_UNAVAILABLE`, DHCP failures | `no_ip` |
@@ -349,8 +350,8 @@ them only when they are absolute paths without `..`, else `/var/lib/keymaker`
 and `/run/keymaker` (and logs `config_error`).
 
 * **Atomic, durable writes:** write a new `name.tmp` (an existing one is removed,
-  never written to: `O_EXCL`), `fsync`, `rename`, `fsync` the directory. The attempt counter is saved this way before M3 goes out
-  (PROTOCOL §6).
+  never written to: `O_EXCL`), `fsync`, `rename`, `fsync` the directory. The attempt
+  counter is saved this way before M3 goes out (PROTOCOL §6).
 * **Fail closed on a damaged counter file.** `AttemptStore::load()` returns
   `Result<AttemptState>`; `DeviceSession` treats a load error exactly like a
   save error: it sends nothing derived from the record and closes. A missing file means a
@@ -465,7 +466,7 @@ As designed in ARCHITECTURE §3, implemented with GDBus:
 `Reset()` and `OpenSetupWindow()` are allowed for root and the
 `keymaker-admin` group (D-Bus policy), and the agent checks the caller's user ID again
 (`GetConnectionUnixUser`). Status reads are allowed for root and the
-`keymaker` group.
+`keymaker` and `keymaker-admin` groups.
 
 ---
 
@@ -488,8 +489,6 @@ systemd sandboxing on top: `ProtectSystem=strict`, `ProtectHome=yes`,
 AF_NETLINK`, `SystemCallFilter=@system-service`, `MemoryDenyWriteExecute=yes`,
 `CapabilityBoundingSet=CAP_NET_ADMIN` (for §5.4 only).
 
----
-
 **When bluetoothd or NetworkManager restarts**, it forgets the GATT
 application, advertisement, pairing agent and device handles the agent
 registered. The unit has `PartOf=bluetooth.service NetworkManager.service`,
@@ -503,7 +502,9 @@ loaded yet, or a second agent runs), the agent exits with an error before
 registering anything with bluetoothd, and systemd retries five seconds later.
 It never runs without its status service. `postinst` reloads the D-Bus
 configuration before starting the agent, because dpkg runs the dbus reload
-trigger only after `postinst`; the first Pi install hit exactly that race.
+trigger only after `postinst`.
+
+---
 
 ## 10. Command line
 
@@ -522,8 +523,9 @@ trigger only after `postinst`; the first Pi install hit exactly that race.
 
 Journal only, through `sd_journal_send` with the structured fields above.
 Never logged: the password, the setup code, anything from the identity files,
-record contents. Logged: state changes, session start and end with the
-reason, the result `reason`, attempt counter changes, lockouts.
+record contents. Logged: state changes, the setup window, session start and end
+with the reason (`locked out` among them), the result (`ok` or the `reason`),
+pending and rolled-back connections, refused second centrals.
 
 ---
 
@@ -536,7 +538,7 @@ reason, the result `reason`, attempt counter changes, lockouts.
 | Core | `CorrectCodeIsRefusedWhenTheAttemptCounterCannotBeRead` | CI |
 | Status service | `tests/unit/test_status_service.cpp` (2 tests) on a private bus under `dbus-run-session`: properties (including `SetupWindowOpen`), state file mode, `Reset()` and `OpenSetupWindow()` refused for a normal user and allowed for root | CI (not under TSan: GDBus's worker thread is in uninstrumented GLib) |
 | Python client vs C++ agent | `Compute.PythonConfiguratorOverSim`: `tests/hw/provision.py` (the Python test client, on the Python reference) provisions the real agent in `tests/sim/sim_compute.cpp` over the simulated link: handshake, scan, wrong then right password, signed results verified, bye, provisioned | CI, every preset with python3-cryptography |
-| Packages | build both `.deb` packages in Ubuntu 24.04 and Debian 13 containers; install `teton-compute` (user and groups, files in place, demo identity installed 0600 for `keymaker`, an existing identity left alone, unit file valid) and `keymaker` (the installed `keymaker-provision` provisions the agent over the simulated link); remove both | CI builds and inspects them; install and remove in the containers used during development |
+| Packages | the three `.deb` packages are built in Ubuntu 24.04 and Debian 13 containers, after the whole test suite and the hardening check; contents inspected (no CA key in `keymaker`, menu entries present), SBOMs validated | CI |
 | BlueZ and NetworkManager adapters | real hardware only | `docs/EVIDENCE.md` |
 
 The Python client reuses `tests/vectors/spake2plus.py` and the record code in
@@ -557,7 +559,7 @@ same tree with CPack's DEB generator (one component each):
 | Package | Device | Architecture | Contents |
 |---|---|---|---|
 | `teton-compute` | the Teton compute | amd64, arm64 | the agent and everything below, plus the common demo identity |
-| `keymaker` | the provisioning device | `amd64`, `arm64` (per distribution); also an Arch Linux package (x86_64, `packaging/arch/PKGBUILD`) | `keymaker`, the C++ configurator (wizard, JSON mode, `--loop`, `verify-receipts`, `export-csv`, `factory personalize`; `docs/CONFIGURATOR.md`), `keymaker-gui` (GTK 4 technician GUI, CONFIGURATOR §9) with two menu entries, and `keymaker-provision`, the Python hardware-test client with its own BlueZ agent, the Python reference it imports, the demo CA; depends on `bluez`, the shared libraries found by `dpkg-shlibdeps`, `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`, recommends `python3-gi`, `gir1.2-gtk-4.0` (docs/RELEASE.md) |
+| `keymaker` | the provisioning device | `amd64`, `arm64` (per distribution); also an Arch Linux package (x86_64, `packaging/arch/PKGBUILD`) | `keymaker`, the C++ configurator (wizard, JSON mode, `--loop`, `verify-receipts`, `export-csv`, `factory personalize`; `docs/CONFIGURATOR.md`), `keymaker-gui` (GTK 4 technician GUI, CONFIGURATOR §9) with two menu entries, and `keymaker-provision`, the Python test client with its own BlueZ agent, the Python reference it imports, the demo CA; depends on `bluez`, the shared libraries found by `dpkg-shlibdeps`, `python3`, `python3-cryptography`, `python3-bleak`, `python3-dbus-fast`, recommends `python3-gi`, `gir1.2-gtk-4.0` (docs/RELEASE.md) |
 | `keymaker-demo-factory` | a lab machine acting as the factory station | `amd64`, `arm64` (per distribution) | the public demo CA private key for `keymaker factory personalize` (`docs/RELEASE.md` §2.1); depends on `keymaker` |
 
 **Demo identity (`teton-compute`).** The package carries one identity that is
@@ -571,13 +573,13 @@ there yet, so it never overwrites one. Removing the package leaves
 `/var/lib/keymaker/` alone. Two computes with the demo identity would both
 advertise `Teton-3F9A2C`, so provision one at a time.
 
-**In production every compute is unique.** The factory generates a key pair,
-a certificate for the compute's own ID and a random setup code per device,
-and writes them, with the SPAKE2+ record, to `/var/lib/keymaker/identity/`
-(`keymaker-compute enroll` and `keymaker factory personalize`; PROVISIONING.md §1.1). A production
+**In production every compute is unique.** Each makes its own key
+(`keymaker-compute enroll`); the factory signs a certificate for its ID and draws a
+random setup code (`keymaker factory personalize`), and the certificate and the
+SPAKE2+ record go to `/var/lib/keymaker/identity/` (PROVISIONING.md §1.1). A production
 `teton-compute` package ships no identity: a shared key would let anyone with
 one compute impersonate all of them, and a shared code would let anyone with
-one label provision every compute.
+one setup card provision every compute.
 
 `teton-compute` in detail:
 
@@ -604,6 +606,5 @@ one label provision every compute.
 * SBOM: SPDX 3.0.1 JSON-LD from `scripts/make-sbom.py` (an `SpdxDocument` with one build `software_Sbom`; `dependsOn` with runtime or build scope, `hasOptionalDependency`, package URLs, the package SHA-256 and declared licence), validated in CI with `spdx3-validate`, run on the build machine
   so it records the exact versions of the linked and compiled-in libraries,
   plus the package's SHA-256; uploaded next to each `.deb` as a workflow
-  artifact. The `keymaker` package's SBOM lists its runtime dependencies only
-  (nothing is compiled in). Release builds are attested with Sigstore build
+  artifact. Release builds are attested with Sigstore build
   provenance and listed in `SHA256SUMS` (`docs/RELEASE.md`).

@@ -16,7 +16,8 @@ Nothing here changes the wire protocol; that stays in `docs/PROTOCOL.md`.
 
 ## 1. The rule everything follows
 
-`keymaker_core` is sans-IO: bytes go in, bytes and events come out. The layers above it follow the same idea:
+`keymaker_core` is sans-IO: bytes go in, bytes and events come out. The layers
+above it follow the same idea:
 
 * **Logic** (what to do next, what a failure means) lives in a library that
   does no printing and owns no UI.
@@ -33,7 +34,7 @@ flowchart TB
         J["JSON mode"]
         G["keymaker-gui<br/>(GTK 4)"]
         E["Provisioning engine<br/>events out, answers in"]
-        CL["keymaker_link: BlueZ central"]
+        CL["Radio: BlueZ central"]
         C1["keymaker_core: ConfiguratorSession"]
         W --> E
         J --> E
@@ -43,7 +44,7 @@ flowchart TB
     end
     subgraph Compute["Teton compute: keymaker-compute"]
         A["Compute agent"]
-        PL["keymaker_link: BlueZ peripheral"]
+        PL["BlueZ adapter: peripheral"]
         C2["keymaker_core: DeviceSession"]
         NM["NetworkManager (libnm)"]
         API["Status interface<br/>D-Bus, state file, systemd target"]
@@ -66,11 +67,11 @@ flowchart TB
 Implemented in `cli/`; how it is built, the final event and answer
 names, exit codes and tests: `docs/CONFIGURATOR.md`.
 
-
 A library inside the `keymaker` package that runs one complete job against one
 compute: scan, connect, pair, handshake, network choice, `set_wifi`, signed
-result, finish. It wraps `ConfiguratorSession` and a `CentralLink`, owns the
-timeouts, and turns every outcome into an event:
+result, finish. It wraps `ConfiguratorSession` and a `Radio`, owns the
+timeouts, and turns every outcome into an event (the main ones; the full list is in
+CONFIGURATOR §2.2):
 
 | Event | Carries |
 |---|---|
@@ -82,8 +83,8 @@ timeouts, and turns every outcome into an event:
 | `Succeeded` | the verified receipt (signed result, certificate, transcript hash) |
 | `Failed` | a failure code and whether a retry in the same session is possible |
 
-Answers go back through a small interface: the label (ID and code), the chosen
-network, "retry" or "give up". The engine never prints anything and never
+Answers go back through a small interface: the setup card (ID and code), the
+chosen network, the password, "retry" or "give up". The engine never prints anything and never
 returns a secret in an event.
 
 **Failure codes map to technician text in one table** (the message catalogue).
@@ -118,9 +119,9 @@ Scan the setup card, or type ID and code (3F9A2C 12345-67890):  ▌
 Scan the next setup card, or press Enter to stop:  ▌
 ```
 
-* The label is entered with a USB 2D barcode scanner (it types like a
-  keyboard); typing the code is the fallback.
-* The compute is chosen automatically: the label names the ID.
+* The setup card is entered with a USB 2D barcode scanner (it types like a
+  keyboard); typing the ID and code is the fallback.
+* The compute is chosen automatically: the card names the ID.
 * The Wi-Fi password is typed without echo (or sent on stdin in JSON mode).
   A site profile, designed but not in the demo (CONFIGURATOR §8.1), would
   remove even that.
@@ -214,7 +215,7 @@ change, for scripts and simple consumers:
 
 ```json
 {"v":1,"state":"provisioned","device_id":"3F9A2C","session_active":false,
- "last_result":{"ok":true,"ssid":"Wing4-Clinical","ip":"10.4.0.37"}}
+ "setup_window_open":false,"last_result":{"ok":true,"ssid":"Wing4-Clinical","ip":"10.4.0.37"}}
 ```
 
 **systemd target.** The agent starts `keymaker-provisioned.target` when the
@@ -233,8 +234,7 @@ shows every provisioning outcome.
 |---|---|
 | start its main services once the compute is online | the systemd target |
 | show "ready to set up" or "online" on an LED or screen | `State`, `SetupWindowOpen` and `SessionActive` over D-Bus, or the state file |
-| reopen setup from a physical button without wiping anything | `OpenSetupWindow()` |
-| handle a physical reset button | `Reset()` |
+| let an administrator reopen setup without wiping anything | `OpenSetupWindow()` (never a button: R4) |
 | send a compute back to provisioning after a site's Wi-Fi changed | `Reset()`, called by a local admin or a management service |
 | record the install in its own inventory | `LastResult` and `DeviceId` |
 
@@ -245,12 +245,12 @@ shows every provisioning outcome.
   password lives only in NetworkManager's root-only connection file
   (PROVISIONING §2.7).
 * **`Reset()` and `OpenSetupWindow()` are privileged.** Both reopen BLE
-  provisioning, after which anyone holding the label can point an
+  provisioning, after which anyone holding the setup card can point an
   unprovisioned compute at a network. The D-Bus policy
-  allows it only for root and members of the `keymaker-admin` group, and the
+  allows them only for root and members of the `keymaker-admin` group, and the
   agent checks the caller's user ID again itself. Reading the status is
-  allowed for root and members of the `keymaker` group. The state file is
-  `0640 root:keymaker`.
+  allowed for root and members of the `keymaker` or `keymaker-admin` group. The
+  state file is `0640 keymaker:keymaker`.
 * **Keymaker touches only what it created.** It records the UUID of the
   NetworkManager connection it made and deletes or changes only that one.
   Connections that the compute application adds (Ethernet, other Wi-Fi) are never

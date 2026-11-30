@@ -153,7 +153,8 @@ sudo apt install ./keymaker-demo-factory_<ver>~debian13_arm64.deb
 ```
 
 Installing over an earlier build with the **same** version needs
-`--reinstall`; a new version upgrades normally. `teton-compute` installs the
+`--reinstall`; a new version upgrades normally. Reboot a compute once after the
+first installation (Bluetooth settings, COMPUTE.md §4.2). `teton-compute` installs the
 DEMO identity only on a compute that has none (COMPUTE.md §13).
 
 ## 5. The GUI and the menu entries (`keymaker` package)

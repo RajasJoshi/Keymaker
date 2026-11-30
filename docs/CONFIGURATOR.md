@@ -95,7 +95,8 @@ provisioning engine. It never prints, and no event carries a secret.
 | Event | Carries |
 |---|---|
 | `Scanning` / `Found` | device ID; signal strength |
-| `Authenticating` / `Authenticated` | device ID once the compute proved it is genuine and holds the label's code |
+| `Authenticating` / `Authenticated` | device ID once the compute proved it is genuine and holds the record for the card's code |
+| `NetworkSeen` | SSID and signal, when the network was given in advance and the compute sees it |
 | `Connecting` | SSID |
 | `WifiFailed` | the failure (code, SSID); `retry` follows |
 | `Reconnecting` | the link dropped before `bye` |
@@ -238,8 +239,8 @@ handover sheet. A receipt holds no secret.
 * **Private addresses** (PROTOCOL §2.5, "configurators SHOULD use resolvable
   private addresses") are a setting of the technician's bluetoothd, not of a
   program: set `Privacy = device` in `/etc/bluetooth/main.conf` on technician
-  machines (`GUIDE.md` §3). The `keymaker` package does not change the system's Bluetooth
-  configuration, unlike `teton-compute` on a dedicated compute.
+  machines (`GUIDE.md` §3). The `keymaker` package does not change the system's
+  Bluetooth configuration, unlike `teton-compute` on a dedicated compute.
 * That the link used LE Secure Connections (PROTOCOL §15) is visible only to
   root (the kernel's management interface); the `btmon` evidence shows it
   (`docs/EVIDENCE.md` E1).
@@ -294,7 +295,7 @@ never sees a private key (PROVISIONING §1.1). For each compute it writes
 | Test | What |
 |---|---|
 | `tests/unit/test_engine.cpp` (9) | the engine against the **real compute agent** on its own thread behind a simulated radio: happy path with a verifiable receipt (no password or code in it), wrong code, lockout, not found, wrong password then retry, choosing a network, link lost before `finish` (reconnect, `get_result`, `finish`), `bye` lost after commit (success, not confirmed), every catalogue code has text; a given network is reported as seen |
-| `tests/unit/test_factory.cpp` (6) | codes are 10 uniform digits; a request from `enroll` is signed without the key (R18), bad requests are refused; a personalized identity loads through the compute's `load_identity`, passes `verify_device_cert` for its ID only, and completes a real SPAKE2+ handshake with its own label's code (and not with another); two identities share nothing; bad input refused |
+| `tests/unit/test_factory.cpp` (6) | codes are 10 uniform digits; a request from `enroll` is signed without the key (R18), bad requests are refused; a personalized identity loads through the compute's `load_identity`, passes `verify_device_cert` for its ID only, and completes a real SPAKE2+ handshake with its own card's code (and not with another); two identities share nothing; bad input refused |
 | `tests/unit/test_receipts.cpp` (13) | receipts: verify offline; any edit detected; checked at `received_at`; CSV quoting; only technical fields (§8.6) |
 | `Cli.EndToEnd` (`tests/cli/run_cli_e2e.py`) | the `keymaker` binary: JSON mode against `keymaker_sim_compute` (wrong password retried, receipt written, **no secret anywhere on stdout or in the receipt**); `factory personalize` with a counter, the sim compute loading that identity, `keymaker --json` provisioning it with the code from `setup-card.txt`; the device label refused; `factory personalize --csr`; secret-carrying arguments refused; `--loop`, `verify-receipts`, `export-csv` (§8.6) |
 | BlueZ radio | real hardware only (`docs/EVIDENCE.md`) |
@@ -307,15 +308,15 @@ configurator.
 
 | Command | What it does |
 |---|---|
-| `keymaker --loop` | after each compute, ask for the next label; Enter stops and prints a summary |
+| `keymaker --loop` | after each compute, ask for the next setup card; Enter stops and prints a summary |
 | `keymaker verify-receipts` | re-check every receipt offline with only the CA certificate |
 | `keymaker export-csv` | one CSV row per receipt, verified, with the configurator's timestamp |
 
 ### 8.1 Site profiles (designed, not implemented)
 
-Kept out of the code to keep the demo simple to test. The envelope format and its crypto stay in the core
+The envelope format and its crypto are in the core
 (`core/src/profile.cpp`, PROTOCOL §11, with test vectors and `fuzz_profile`);
-only the configurator side below is not built. When it is added:
+only the configurator side below is not built. The design:
 
 * `keymaker profile create FILE` (IT): asks the profile name, SSID,
   security, country, hidden, the Wi-Fi password twice and a passphrase of at
@@ -360,10 +361,10 @@ Done: 11 online, 0 joined without confirmation, 1 failed.
   shows it, the wizard prints that and its signal (`NetworkSeen`) instead of
   asking which network to join.
 * A failed compute does not stop the batch: the failure is shown and the next
-  label is asked for. Rescanning the same label retries it.
+  card is asked for. Rescanning the same card retries it.
 * Exit code of a batch: **0** every compute online and confirmed, **1** at
   least one failed or had no saved receipt, **3** none failed but at least
-  one joined without confirmation, **1** when no label was scanned at all.
+  one joined without confirmation, **1** when no card was scanned at all.
 * In JSON mode the batch ends on `stop` or the end of input. Any other
   answer to `need_label` is reported (`invalid_answer`, or the JSON error
   event for a line that is not JSON) and ends the batch with exit 1, so a
@@ -373,7 +374,7 @@ Done: 11 online, 0 joined without confirmation, 1 failed.
 
 ```
 $ keymaker verify-receipts
-ok    Teton-3F9A2C  Wing4-Clinical  10.4.0.37   2026-11-30T09:12:25Z  3F9A2C-1795950345.json
+ok    Teton-3F9A2C  Wing4-Clinical  10.4.0.37   2026-11-29T11:05:45Z  3F9A2C-1795950345.json
 FAIL  4D21B7-1795950410.json: device signature invalid
 1 of 2 receipts failed.
 ```
@@ -483,8 +484,8 @@ back to the default.
 
 ## 9. The technician GUI: `keymaker-gui`
 
-A basic GUI (ARCHITECTURE §2.4): a separate program, `gui/keymaker_gui.py` (Python 3 + GTK 4 through PyGObject),
-that runs `keymaker --json` and draws its events. It holds no protocol,
+A basic GUI (ARCHITECTURE §2.4): a separate program, `gui/keymaker_gui.py`
+(Python 3 + GTK 4 through PyGObject), that runs `keymaker --json` and draws its events. It holds no protocol,
 crypto or Bluetooth code: everything the compute sees comes from the same
 `keymaker` binary as the wizard.
 
@@ -500,7 +501,7 @@ barcode-scanner friendly:
 | Choose network | the networks the compute sees, with signal and security, when no SSID was given |
 | Password | a hidden password field for the network |
 | Wi-Fi failed | the catalogue text (for example "The Wi-Fi password for … was rejected"), **Try again** or **Stop** |
-| Result | ✔ with compute ID, network, IP and the receipt path, or ✘ with the catalogue text. One compute: **Close** (and **Try again** after a failure). Batch: **Next compute** goes back to Start, keeping the network settings and clearing the label, or **Done**, with the session tally. An online compute whose receipt could not be saved (`receipt_error`) shows ⚠ with the reason, is counted separately in the tally, and is not offered Try again |
+| Result | ✔ with compute ID, network, IP and the receipt path, or ✘ with the catalogue text. One compute: **Close** (and **Try again** after a failure). Batch: **Next compute** goes back to Start, keeping the network settings and clearing the card, or **Done**, with the session tally. An online compute whose receipt could not be saved (`receipt_error`) shows ⚠ with the reason, is counted separately in the tally, and is not offered Try again |
 
 Each compute is one `keymaker --json` run in both modes; in batch mode the
 window keeps the tally between runs. `--batch` (or the menu action
@@ -516,14 +517,14 @@ window keeps the tally between runs. `--batch` (or the menu action
   stderr merged into stdout) and read line by line asynchronously on the GTK
   main loop: no threads. Lines that are not JSON (a `keymaker` error message)
   are shown as text.
-* **Secrets:** the label and the password go only to `keymaker`'s stdin,
+* **Secrets:** the setup card and the password go only to `keymaker`'s stdin,
   never into arguments, the environment or a log. The fields are cleared as
   soon as their answer is sent. Python cannot wipe its own string copies,
   so they live in the GUI process until they are garbage-collected; `keymaker`
   itself keeps them in wiped memory as before. This is the GUI's one weaker
   point compared with the CLI, and the reason it never stores anything.
-* Cancel ends the `keymaker` process; the compute sees the link drop and
-  rolls back as usual (PROTOCOL §7.4).
+* Cancel ends the `keymaker` process; the compute sees the link drop, cancels a
+  join in progress, and rolls back an unconfirmed one (PROTOCOL §7.4).
 * Options: `--batch` (start in batch mode), `--sim PORT` (passed to
   `keymaker`: simulated computes instead of Bluetooth) and `--keymaker PATH`
   (which binary to run). Without `--keymaker` it uses `keymaker` from `PATH`,
@@ -546,11 +547,8 @@ window keeps the tally between runs. `--batch` (or the menu action
   action **Several computes (batch)** (right-click in most menus), which
   passes `--batch` to the GUI or `--loop` to the wizard (RELEASE.md §5).
 * **Arch Linux:** the Arch package (RELEASE.md §6) depends on
-  `python-gobject` and `gtk4`, so the GUI works after `makepkg -si`. Checked
-  by building the package in an `archlinux` container, installing it, and
-  driving the installed GUI under Xvfb against the real `keymaker` and the
-  simulated compute (one compute with a wrong password then the right one; a
-  wrong setup code; batch).
+  `python-gobject` and `gtk4`, so the GUI works after `makepkg -si`. CI builds and
+  installs the package and runs `keymaker-gui --help`.
 
 ### 9.4 Tests
 
